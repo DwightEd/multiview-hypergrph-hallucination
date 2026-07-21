@@ -2,6 +2,10 @@ import json
 import os
 import random
 import re
+import pandas as pd
+from dataclasses import dataclass
+from matplotlib import pyplot as plt
+from sklearn.metrics import accuracy_score, auc, confusion_matrix, roc_curve, f1_score
 from tqdm import tqdm
 import numpy as np
 import torch
@@ -517,3 +521,107 @@ class ModelHook(ModelUtils):
         }
 
         return result
+
+
+@dataclass
+class AurocResult:
+    fpr: np.ndarray
+    tpr: np.ndarray
+    thresholds: np.ndarray
+    accuracies: np.ndarray
+    f1_scores: np.ndarray
+    roc_auc: float
+    best_threshold: float
+    best_acc: float
+    best_f1: float
+    best_f1_threshold: float
+    confusion_df: pd.DataFrame
+
+
+def plt_auroc(fpr, tpr, roc_auc, save_path):
+    plt.figure()
+    plt.plot(
+        fpr, tpr, color="darkorange", lw=2, label="ROC curve (area = %0.2f)" % roc_auc
+    )
+    plt.plot([0, 1], [0, 1], color="navy", lw=2, linestyle="--")
+    plt.xlim([0.0, 1.0])
+    plt.ylim([0.0, 1.05])
+    plt.xlabel("False Positive Rate")
+    plt.ylabel("True Positive Rate")
+    plt.title("Receiver Operating Characteristic")
+    plt.legend(loc="lower right")
+    # plt.show()
+    plt.savefig(save_path)
+
+def calculate_auroc(scores, flags, acc_threshold=None) -> AurocResult:
+    y_scores = scores.cpu().numpy()
+    y_true = flags.cpu().numpy()
+    
+
+    if not np.all(np.isfinite(y_scores)):
+        nan_count = np.isnan(y_scores).sum()
+        inf_count = np.isinf(y_scores).sum()
+        print(f"Warning: The input score contains {nan_count} Nans and {inf_count} Inf values")
+        
+        max_val = np.finfo(np.float32).max
+        min_val = np.finfo(np.float32).min
+        
+        y_scores = np.nan_to_num(
+            y_scores, 
+            nan=0.0,
+            posinf=max_val,
+            neginf=min_val
+        )
+        
+        print(f"The illegal values have been replaced with safe values: NaN→0.0, +Inf→{max_val:.3e}, -Inf→{min_val:.3e}")
+    
+    fpr, tpr, thresholds = roc_curve(y_true=y_true, y_score=y_scores)
+    roc_auc = auc(fpr, tpr)
+    
+    accuracies = []
+    f1_scores = []
+    
+    for threshold in thresholds:
+        y_pred = (y_scores > threshold).astype(int)
+        acc = accuracy_score(y_true, y_pred)
+        f1 = f1_score(y_true, y_pred, zero_division=0)
+        accuracies.append(acc)
+        f1_scores.append(f1)
+
+
+    if acc_threshold is None:
+        best_acc_idx = np.argmax(accuracies)
+        best_threshold = thresholds[best_acc_idx].item()
+        best_acc = accuracies[best_acc_idx]
+        
+        best_f1_idx = np.argmax(f1_scores)
+        best_f1_threshold = thresholds[best_f1_idx].item()
+        best_f1 = f1_scores[best_f1_idx]
+    else:
+        best_threshold = acc_threshold
+        y_pred = (y_scores > acc_threshold).astype(int)
+        best_acc = accuracy_score(y_true, y_pred)
+        best_f1 = f1_score(y_true, y_pred, zero_division=0)
+        best_f1_threshold = acc_threshold
+
+    y_true_labels = [1 if b else 0 for b in y_true]
+    y_pred_labels = (y_scores > best_threshold).astype(int)
+    
+    cm = confusion_matrix(y_true_labels, y_pred_labels)
+    confusion_df = pd.DataFrame(
+        cm, index=["True 0", "True 1"], columns=["Pred 0", "Pred 1"]
+    )
+    
+    return AurocResult(
+        fpr=fpr,
+        tpr=tpr,
+        thresholds=thresholds,
+        accuracies=np.array(accuracies),
+        f1_scores=np.array(f1_scores),
+        roc_auc=roc_auc,
+        best_threshold=best_threshold,
+        best_acc=best_acc,
+        best_f1=best_f1,
+        best_f1_threshold=best_f1_threshold,
+        confusion_df=confusion_df,
+    )

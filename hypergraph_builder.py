@@ -4,8 +4,6 @@ from torch_geometric.data import Data
 
 
 class DualHypergraphData(Data):
-    """Custom Data class for dual subspace hypergraph with proper batching."""
-
     def __inc__(self, key, value, *args, **kwargs):
         # he_index: [2, num_entries] — row 0 = node idx, row 1 = hyperedge idx
         # Row 0 incremented by num_nodes, row 1 by num_edges
@@ -34,10 +32,7 @@ def build_dual_hypergraph(
     tau: float = 0.05,
     proj_dim: int = 256,
 ) -> DualHypergraphData:
-    """Build dual subspace hypergraph from attention and hidden states.
-
-    All computation is done on CPU to avoid GPU OOM during graph building.
-    """
+    
     # Move everything to CPU to save GPU memory
     attn_weights = attn_weights.cpu()
     hidden_states = hidden_states.cpu()
@@ -89,12 +84,6 @@ def _build_hyperedges(
     tau: float,
     H: int,
 ):
-    """Vectorized hyperedge construction — no Python loops.
-
-    For each head j and response token i:
-        hyperedge = {u | u <= i, A_reweighted[j,i,u] > tau, (u != i)} ∪ {i}
-        attr = (mean_attn, max_attn, head_id)
-    """
     resp_len = seq_len - prompt_len
     if resp_len <= 0:
         return torch.zeros(2, 0, dtype=torch.long), \
@@ -175,19 +164,6 @@ def build_single_hyperedges(
     prompt_len: int,
     tau: float = 0.05,
 ):
-    """Build hyperedges from raw attention (no subspace reweighting).
-
-    Used as baseline for HOTV comparison in analysis.
-
-    Args:
-        attn_weights: [H, seq_len, seq_len] raw attention weights (CPU)
-        prompt_len: number of prompt tokens
-        tau: sparsification threshold
-
-    Returns:
-        he_index: [2, num_entries] incidence matrix
-        he_attr: [num_edges, 3] edge attributes
-    """
     attn_weights = attn_weights.cpu()
     seq_len = attn_weights.shape[1]
     H = attn_weights.shape[0]

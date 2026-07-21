@@ -11,8 +11,7 @@ from torch.optim.lr_scheduler import CosineAnnealingLR
 from tqdm import tqdm
 
 from dual_hypergraph_gnn import DualSubspaceHGNN
-from mlp_trainer import AurocResult, calculate_auroc, plt_auroc, plt_loss
-from utils import seed_everything
+from utils import calculate_auroc, plt_auroc, seed_everything
 
 import numpy as np
 
@@ -39,12 +38,6 @@ class HGTrainResult:
 
 
 def validate_hg(model, data_loader, device, acc_threshold=None):
-    """Validate the HG model, return AurocResult.
-
-    Args:
-        acc_threshold: if provided, use this fixed threshold for Acc/F1
-                       (same approach as main.py: train threshold → val/test).
-    """
     model.eval()
     all_scores = []
     all_labels = []
@@ -176,11 +169,6 @@ def train_hg(
     t_train_end = time.perf_counter()
     train_time = t_train_end - t_train_start
 
-    # ---- Inference phase ----
-    # Final evaluation: train + val + test
-    # Same approach as main.py: train searches optimal threshold,
-    # val/test use train's threshold for Acc/F1 (prevents threshold shift
-    # caused by class imbalance in test set)
     print("Final evaluation with best model...")
     t_infer_start = time.perf_counter()
     train_auroc_res = validate_hg(model, train_loader, device)

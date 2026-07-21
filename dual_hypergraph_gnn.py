@@ -4,16 +4,6 @@ from torch_scatter import scatter_mean, scatter_add
 
 
 class DualSubspaceHGLayer(nn.Module):
-    """Dual subspace hypergraph layer with learnable edge weight refinement.
-
-    Architecture per layer:
-    - Node→edge: parameter-free scatter_mean (structural prior from SVD)
-    - Edge weight refinement: learnable MLP produces per-edge importance α
-    - Edge→node: α-weighted scatter (model learns to modulate edge influence)
-    - Cross-subspace gate fusion
-
-    Total: 2 MLPs + 2 Linear + 2 LayerNorm per layer
-    """
 
     def __init__(self, proj_dim: int, hidden_dim: int = 128, dropout: float = 0.05):
         super().__init__()
@@ -44,11 +34,7 @@ class DualSubspaceHGLayer(nn.Module):
         return h_e
 
     def _edge_to_node(self, h_e, he_index, he_attr, num_nodes, response_mask=None):
-        """Propagate hyperedge info back to nodes with learnable edge weights.
-
-        If response_mask is provided, prompt tokens (mask=False) are NOT updated,
-        preventing response→prompt→response information leakage.
-        """
+       
         node_idx = he_index[0]
         edge_idx = he_index[1]
         h_e_expanded = h_e[edge_idx]
@@ -161,16 +147,6 @@ class DualSubspaceHGNN(nn.Module):
         return torch.cat(all_scores), torch.cat(all_labels)
 
     def get_analysis_outputs(self, batch):
-        """Extract per-token scores and dual representations for analysis.
-
-        Returns:
-            node_scores: [total_nodes] per-token raw scores (before sigmoid)
-            Z_S: [num_graphs, proj_dim] pooled semantic representation per graph
-            Z_R: [num_graphs, proj_dim] pooled reasoning representation per graph
-            labels: [num_graphs] ground truth labels
-            response_mask: [total_nodes] response token mask
-            batch_index: [total_nodes] graph assignment per node
-        """
         h_S = batch.x_S
         h_R = batch.x_R
         he_index_S = batch.he_index_S

@@ -45,12 +45,12 @@ from utils import jsonlload, load_model, seed_everything,split_raw_data, prepare
 
 
 MODEL_PATH = {
-    "Qwen2.5-7B-Instruct": "/share/home/tm902089733300000/a902082410/lzs/models/Qwen2.5-7B-Instruct",
-    "Llama-3.1-8B-Instruct": "/share/home/tm902089733300000/a902082410/lzs/models/Llama-3.1-8B-Instruct",
-    "Llama-3.1-8B": "/share/home/tm902089733300000/a902082410/lzs/models/Llama-3.1-8B",
-    "Qwen3-8B": "/share/home/tm902089733300000/a902082410/lzs/models/Qwen3-8B",
-    "Mistral-Small-24B-Instruct": "/share/home/tm902089733300000/a902082410/lzs/models/Mistral-Small-24B-Instruct-2501",
-    "BLEURT-20": "lucadiliello/BLEURT-20",
+    "Qwen2.5-7B-Instruct": "/model_path/Qwen2.5-7B-Instruct",
+    "Llama-3.1-8B-Instruct": "/model_path/Llama-3.1-8B-Instruct",
+    "Llama-3.1-8B": "/model_path/Llama-3.1-8B",
+    "Qwen3-8B": "/model_path/Qwen3-8B",
+    "Mistral-Small-24B-Instruct": "/model_path/Mistral-Small-24B-Instruct-2501",
+    "BLEURT-20": "/model_path/BLEURT-20",
 }
 
 DATASET_PATH = {
@@ -180,10 +180,10 @@ if __name__ == "__main__":
     MULTI_SEEDS = [13]
 
     # ===== Paths =====
-    dataset_dir = "./gnn_dataset"
-    raw_dir = f"./dshg_graph_data/{model_quantity}"
-    svd_dir = "./gnn_svd"
-    train_dir = f"./dshg_result/{model_quantity}"
+    dataset_dir = "./dataset"
+    raw_dir = f"./MVHTR_hidden_attention_data/{model_quantity}"
+    svd_dir = "./svd"
+    train_dir = f"./MVHTR_result/{model_quantity}"
     data_device = "cpu"
     model_device = "cuda:0"
     train_device = "cuda:0"

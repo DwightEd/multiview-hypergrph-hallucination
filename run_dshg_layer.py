@@ -1,17 +1,4 @@
-"""run_dshg_layer.py - DSHG layer sweep.
-
-Trains DSHG on hidden states / attention from user-specified transformer
-layers (instead of only the last layer as in run_dshg.py), then plots
-AUROC vs layer index.
-
-Everything else mirrors run_dshg.py exactly (SVD, data annotation, split,
-dual hypergraph construction, multi-seed training). Analysis is skipped
-to keep the sweep fast; use run_analysis.py for per-layer analysis.
-
-Caching: raw data per layer is saved as
-    ./dshg_graph_data/{model}/[raw_{known|unknown}]{ds}_layer{idx}.pt
-The last layer also checks run_dshg.py's suffix-less cache for reuse.
-
+"""
 Usage:
     # All layers
     python run_dshg_layer.py --model_name Llama-3.1-8B --dataset_name nq_open --layers all

@@ -6,7 +6,7 @@ Strictly follows the pseudo-code in Perplexity/Pseudo-code for RMD.ipynb:
   3. RMD(x) = Mdist(x, Gaussian_ind) - Mdist(x, Gaussian_ood)
   4. AUROC(labels, RMD) where known→0, unknown→1
 
-Uses cached hidden states from run_dshg_layer.py (no LLM loading needed).
+Uses cached hidden states from run_MVHTR_layer.py (no LLM loading needed).
 Feature = last-token hidden state at user-specified layer.
 
 Usage:
@@ -98,11 +98,11 @@ def compute_ood_metrics(targets, predictions, tpr_thres=0.95):
 
 
 # ============================================================
-# Data loading (reuse run_dshg_layer.py caches)
+# Data loading (reuse run_MVHTR_layer.py caches)
 # ============================================================
 
 def discover_cached_layers(model_name, dataset_name):
-    raw_dir = f"./dshg_graph_data/{model_name}"
+    raw_dir = f"./MVHTR_hidden_attention_data/{model_name}"
     layers = set()
     if not os.path.isdir(raw_dir):
         return []
@@ -120,7 +120,7 @@ def discover_cached_layers(model_name, dataset_name):
 
 def load_layer_raw(model_name, dataset_name, layer_idx):
     """Load cached raw data for one layer. Returns dict or None."""
-    raw_dir = f"./dshg_graph_data/{model_name}"
+    raw_dir = f"./MVHTR_hidden_attention_data/{model_name}"
     out = {}
     for data_type in ["known", "unknown"]:
         cache_path = f"./{raw_dir}/[raw_{data_type}]{dataset_name}_layer{layer_idx}.pt"
@@ -301,7 +301,7 @@ def main():
 
     datasets = [d.strip() for d in args.datasets.split(",")]
     pca_dim = args.pca_dim if args.pca_dim > 0 else None
-    model_dir = f"./dshg_result/{args.model_name}"
+    model_dir = f"./MVHTR_result/{args.model_name}"
     save_dir = args.save_dir or f"{model_dir}/rmd"
     os.makedirs(save_dir, exist_ok=True)
 
@@ -319,7 +319,7 @@ def main():
     for ds in datasets:
         cached = discover_cached_layers(args.model_name, ds)
         if not cached:
-            print(f"\n[{ds}] No cached layers. Run run_dshg_layer.py first.")
+            print(f"\n[{ds}] No cached layers. Run run_MVHTR_layer.py first.")
             results[ds] = {}
             continue
 

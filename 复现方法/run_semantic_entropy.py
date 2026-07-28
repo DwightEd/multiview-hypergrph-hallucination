@@ -144,7 +144,7 @@ def load_generations(model_name, dataset_name):
     if not os.path.exists(known_path) or not os.path.exists(unknown_path):
         raise FileNotFoundError(
             f"Generation jsonl not found:\n  {known_path}\n  {unknown_path}\n"
-            f"Run run_dshg.py first to generate and annotate answers."
+            f"Run run_MVHTR.py first to generate and annotate answers."
         )
 
     known_items = jsonlload(known_path)
@@ -223,7 +223,7 @@ def main():
 
     datasets = [d.strip() for d in args.datasets.split(",")]
     device = args.device if torch.cuda.is_available() else "cpu"
-    save_dir = args.save_dir or f"./dshg_result/{args.model_name}/semantic_entropy"
+    save_dir = args.save_dir or f"./MVHTR_result/{args.model_name}/semantic_entropy"
     os.makedirs(save_dir, exist_ok=True)
 
     print("=" * 50)

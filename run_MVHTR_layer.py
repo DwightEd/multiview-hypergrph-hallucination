@@ -1,13 +1,13 @@
 """
 Usage:
     # All layers
-    python run_dshg_layer.py --model_name Llama-3.1-8B --dataset_name nq_open --layers all
+    python run_MVHTR_layer.py --model_name Llama-3.1-8B --dataset_name nq_open --layers all
 
     # Sparse subset (recommended for speed)
-    python run_dshg_layer.py --layers 0,4,8,12,16,20,24,28,31
+    python run_MVHTR_layer.py --layers 0,4,8,12,16,20,24,28,31
 
     # Single layer
-    python run_dshg_layer.py --layers 31
+    python run_MVHTR_layer.py --layers 31
 """
 
 import argparse
@@ -33,10 +33,9 @@ from utils import jsonlload, load_model, seed_everything,split_raw_data, prepare
 
 MODEL_PATH = {
     "Qwen2.5-7B-Instruct": "/model_path/Qwen2.5-7B-Instruct",
-    "Llama-3.1-8B-Instruct": "/model_path/Llama-3.1-8B-Instruct",
     "Llama-3.1-8B": "/model_path/Llama-3.1-8B",
     "Qwen3-8B": "/model_path/Qwen3-8B",
-    "Mistral-Small-24B-Instruct": "/model_path/Mistral-Small-24B-Instruct-2501",
+    "Qwen3-14B": "/model_path/Qwen3-14B",
     "BLEURT-20": "/model_path/BLEURT-20",
 }
 
@@ -72,11 +71,11 @@ def parse_layer_args(layers_str, num_layers):
 
 
 def find_layer_cache(raw_dir, data_type, ds_name, layer_idx, num_layers):
-    """Return (path, is_cached). Falls back to run_dshg.py cache for last layer."""
+    """Return (path, is_cached). Falls back to run_MVHTR.py cache for last layer."""
     new_path = f"./{raw_dir}/[raw_{data_type}]{ds_name}_layer{layer_idx}.pt"
     if os.path.exists(new_path):
         return new_path, True
-    # Backward compat: run_dshg.py stores last layer without suffix
+    # Backward compat: run_MVHTR.py stores last layer without suffix
     if layer_idx == num_layers - 1:
         old_path = f"./{raw_dir}/[raw_{data_type}]{ds_name}.pt"
         if os.path.exists(old_path):
@@ -134,7 +133,7 @@ def mkdir(path):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="DSHG layer sweep")
+    parser = argparse.ArgumentParser(description="MVHTR layer sweep")
     parser.add_argument("--model_name", type=str, default="Llama-3.1-8B")
     parser.add_argument("--dataset_name", type=str, default="tydiqa")
     parser.add_argument("--layers", type=str, default="all",
@@ -164,7 +163,7 @@ if __name__ == "__main__":
     train_tau = args.tau
 
     hidden_dim = 128
-    MULTI_SEEDS = [13]
+    MULTI_SEEDS = [13,97,233,1024,2027]
 
     # ===== Paths =====
     dataset_dir = "./dataset"
@@ -205,7 +204,7 @@ if __name__ == "__main__":
     print(f"Layers to sweep: {layer_indices}")
 
     with torch.no_grad():
-        # ===== SVD (same as run_dshg.py, layer-independent) =====
+        # ===== SVD (same as run_MVHTR.py, layer-independent) =====
         print("Loading projection matrix...")
         svd_path = f"./{svd_dir}/[{model_quantity}]unembedding_svd.pt"
         if not os.path.exists(svd_path):
@@ -224,7 +223,7 @@ if __name__ == "__main__":
 
         print("=" * 20)
 
-        # ===== Answer generation & annotation (same as run_dshg.py) =====
+        # ===== Answer generation & annotation (same as run_MVHTR.py) =====
         if os.path.exists(known_save_path) and os.path.exists(unknown_save_path):
             print("known and unknown file exists, skip...")
             known_list = jsonlload(known_save_path)
@@ -283,7 +282,7 @@ if __name__ == "__main__":
                     print(f"  Layer {layer_idx}: cached, skip extraction")
                     continue
 
-                # Build QA inputs (same as run_dshg.py)
+                # Build QA inputs (same as run_MVHTR.py)
                 all_qa = []
                 all_hallucination_flag = []
                 all_prompt_len = []

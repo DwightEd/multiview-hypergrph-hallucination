@@ -1,6 +1,6 @@
 #!/bin/bash
 # Usage:
-#   bash run_dshg_layer.sh
+#   bash run_MVHTR_layer.sh
 #
 # Edit the CONFIGS array and NUM_RUNS to control experiments.
 
@@ -33,7 +33,7 @@ for config in "${CONFIGS[@]}"; do
         echo "  run=${run}/${NUM_RUNS} seed=${seed}"
         echo "============================================================"
 
-        python run_dshg_layer.py \
+        python run_MVHTR_layer.py \
             --model_name "${model_name}" \
             --dataset_name "${dataset_name}" \
             --layers "${layers}" \

@@ -1,18 +1,18 @@
 """
-dshg_ablation.py - Ablation studies for DSHG (Table 2)
+MVHTR_ablation.py - Ablation studies for MVHTR (Table 2)
 
 Variants:
     A: Single hypergraph (no dual subspace)
        - V_S only / V_R only / raw hidden_state features
        - Feature dims: [32, 64, 128, 256, 512, 1024]
-    B: Pairwise graph (no hypergraph) - DSHG architecture on pairwise graph
+    B: Pairwise graph (no hypergraph) - MVHTR architecture on pairwise graph
     C: No gate fusion - disable cross-subspace gates
     D: No edge weight refinement - uniform edge weights (alpha=1)
     E: Raw attention (no subspace reweighting) - same topology for both subspaces
     F: CHARM baseline - directed pairwise graph + single stream + raw features
 
 Layer selection:
-    --layers supports per-layer ablation (caches produced by run_dshg_layer.py):
+    --layers supports per-layer ablation (caches produced by run_MVHTR_layer.py):
         --layers all          # all cached layers
         --layers middle       # middle layer
         --layers 0,8,16,24,31 # specific subset
@@ -21,23 +21,23 @@ Layer selection:
     for backward compatibility.
 
 Prerequisites:
-    Run run_dshg.py first to cache raw data and SVD.
+    Run run_MVHTR.py first to cache raw data and SVD.
     For per-layer ablation, also run:
-        python run_dshg_layer.py --model_name X --dataset_name Y --layers all
+        python run_MVHTR_layer.py --model_name X --dataset_name Y --layers all
 
 Usage:
     # Legacy (last layer only)
-    python dshg_ablation.py --model_name Qwen2.5-7B-Instruct --dataset_name nq_open
-    python dshg_ablation.py --variant A   # run single variant
+    python MVHTR_ablation.py --model_name Qwen2.5-7B-Instruct --dataset_name nq_open
+    python MVHTR_ablation.py --variant A   # run single variant
 
     # Per-layer ablation
-    python dshg_ablation.py --model_name Llama-3.1-8B --dataset_name tydiqa \
+    python MVHTR_ablation.py --model_name Llama-3.1-8B --dataset_name tydiqa \
         --variant F --layers 16
-    python dshg_ablation.py --model_name Llama-3.1-8B --dataset_name tydiqa \
+    python MVHTR_ablation.py --model_name Llama-3.1-8B --dataset_name tydiqa \
         --variant all --layers all
 
 Outputs:
-    ./dshg_ablation_result/{model}/{layer_tag}/[{ds}]ablation.json
+    ./MVHTR_ablation_result/{model}/{layer_tag}/[{ds}]ablation.json
     where layer_tag is 'lastlayer' (legacy) or 'layer{idx}'.
 """
 
@@ -65,7 +65,7 @@ from dual_hypergraph_gnn import DualSubspaceHGNN
 from mlp_trainer import calculate_auroc
 from utils import seed_everything, split_data
 
-# ===== Constants (same as run_dshg.py) =====
+# ===== Constants (same as run_MVHTR.py) =====
 
 MODEL_PATH = {
     "Qwen2.5-7B-Instruct": "/share/home/tm902089733300000/a902082410/lzs/models/Qwen2.5-7B-Instruct",
@@ -144,7 +144,7 @@ def build_single_subspace_graph(
 ) -> SingleHypergraphData:
     """Build single-stream hypergraph with subspace-reweighted attention.
 
-    Same hyperedge construction as DSHG: cosine similarity reweighting
+    Same hyperedge construction as MVHTR: cosine similarity reweighting
     applied to the selected subspace features.
     """
     attn_weights = attn_weights.cpu()
@@ -152,7 +152,7 @@ def build_single_subspace_graph(
     seq_len = attn_weights.shape[1]
     H = attn_weights.shape[0]
 
-    # Node features (same projection as DSHG per-subspace)
+    # Node features (same projection as MVHTR per-subspace)
     if feature_type == "V_S":
         x = (hidden_states.float() @ V_S.cpu())[:, :proj_dim]
     elif feature_type == "V_R":
@@ -160,7 +160,7 @@ def build_single_subspace_graph(
     else:  # random orthogonal projection
         x = (hidden_states.float() @ V_raw.cpu())[:, :proj_dim]
 
-    # Hyperedges with cosine similarity reweighting (same as DSHG)
+    # Hyperedges with cosine similarity reweighting (same as MVHTR)
     x_norm = F.normalize(x, dim=1)
     S = x_norm @ x_norm.T
     A_reweighted = attn_weights * S.unsqueeze(0)
@@ -200,7 +200,7 @@ def build_pairwise_graph(
     hidden_states = hidden_states.cpu()
     seq_len = attn_weights.shape[1]
 
-    # Node features (same dual subspace as DSHG for fair comparison)
+    # Node features (same dual subspace as MVHTR for fair comparison)
     x_S = (hidden_states.float() @ V_S.cpu())[:, :proj_dim]
     x_R = (hidden_states.float() @ V_R.cpu())[:, -proj_dim:]
 
@@ -314,7 +314,7 @@ def build_dual_no_reweight(
     """Build dual hypergraph using raw attention (no cosine similarity reweighting).
 
     Both subspaces get the SAME hyperedges from raw attention.
-    Node features are still V_S/V_R projected (same as full DSHG).
+    Node features are still V_S/V_R projected (same as full MVHTR).
     """
     attn_weights = attn_weights.cpu()
     hidden_states = hidden_states.cpu()
@@ -434,7 +434,7 @@ class PairwiseLayer(nn.Module):
     def __init__(self, proj_dim: int, edge_attr_dim: int = 2,
                  hidden_dim: int = 128, dropout: float = 0.05):
         super().__init__()
-        # Shared MLP across both streams (consistent with DSHG design)
+        # Shared MLP across both streams (consistent with MVHTR design)
         self.mlp_e2n = nn.Sequential(
             nn.Linear(proj_dim + edge_attr_dim, hidden_dim), nn.ReLU(),
             nn.Dropout(dropout), nn.Linear(hidden_dim, proj_dim),
@@ -861,10 +861,10 @@ def _evaluate(model, loader, device):
 def discover_cached_layers(model_name, dataset_name):
     """Scan raw_dir for layer-suffixed caches. Returns sorted list of indices.
 
-    Matches run_dshg_layer.py save format:
-        ./dshg_graph_data/{model}/[raw_{known|unknown}]{ds}_layer{idx}.pt
+    Matches run_MVHTR_layer.py save format:
+        ./MVHTR_hidden_attention_data/{model}/[raw_{known|unknown}]{ds}_layer{idx}.pt
     """
-    raw_dir = f"./dshg_graph_data/{model_name}"
+    raw_dir = f"./MVHTR_hidden_attention_data/{model_name}"
     if not os.path.isdir(raw_dir):
         return []
     layers = set()
@@ -891,8 +891,8 @@ def parse_layer_arg(layers_str, available_layers):
     """
     if not available_layers:
         raise ValueError(
-            f"No layer-suffixed caches found in ./dshg_graph_data/. "
-            f"Run run_dshg_layer.py first."
+            f"No layer-suffixed caches found in ./MVHTR_hidden_attention_data/. "
+            f"Run run_MVHTR_layer.py first."
         )
     s = layers_str.strip().lower()
     if s == "all":
@@ -917,20 +917,20 @@ def load_raw_data(model_name, dataset_name, layer_idx=None):
             None  -> legacy last-layer cache ([raw_{type}]{ds}.pt)
             int   -> per-layer cache ([raw_{type}]{ds}_layer{idx}.pt),
                      with fallback to legacy cache for the last layer
-                     (matches run_dshg_layer.py format).
+                     (matches run_MVHTR_layer.py format).
     """
     dataset_dir = "./gnn_dataset"
-    raw_dir = f"./dshg_graph_data/{model_name}"
+    raw_dir = f"./MVHTR_hidden_attention_data/{model_name}"
     svd_dir = "./gnn_svd"
     data_device = "cuda:0"
 
     # Load SVD (layer-independent)
     svd_path = f"./{svd_dir}/[{model_name}]unembedding_svd.pt"
     if not os.path.exists(svd_path):
-        raise FileNotFoundError(f"SVD not found: {svd_path}. Run run_dshg.py first.")
+        raise FileNotFoundError(f"SVD not found: {svd_path}. Run run_MVHTR.py first.")
     _, _, V = torch.load(svd_path, map_location=data_device, weights_only=False)
 
-    # Compute V_S, V_R (same as run_dshg.py)
+    # Compute V_S, V_R (same as run_MVHTR.py)
     proj_dim_list = DEFAULT_DIMS
     d = V.shape[1]
     reasoning_dim = max(max(proj_dim_list), d // 20)
@@ -942,7 +942,7 @@ def load_raw_data(model_name, dataset_name, layer_idx=None):
     known_path = f"./{dataset_dir}/{model_name}/[known]{dataset_name}.jsonl"
     unknown_path = f"./{dataset_dir}/{model_name}/[unknown]{dataset_name}.jsonl"
     if not os.path.exists(known_path) or not os.path.exists(unknown_path):
-        raise FileNotFoundError("Known/unknown files not found. Run run_dshg.py first.")
+        raise FileNotFoundError("Known/unknown files not found. Run run_MVHTR.py first.")
 
     # Resolve cache path per layer (with legacy fallback)
     all_raw_data = {}
@@ -951,12 +951,12 @@ def load_raw_data(model_name, dataset_name, layer_idx=None):
             cache_path = f"./{raw_dir}/[raw_{data_type}]{dataset_name}.pt"
             if not os.path.exists(cache_path):
                 raise FileNotFoundError(
-                    f"Legacy cache not found: {cache_path}. Run run_dshg.py first."
+                    f"Legacy cache not found: {cache_path}. Run run_MVHTR.py first."
                 )
         else:
             cache_path = f"./{raw_dir}/[raw_{data_type}]{dataset_name}_layer{layer_idx}.pt"
             if not os.path.exists(cache_path):
-                # Backward compat: run_dshg.py stores last layer without suffix
+                # Backward compat: run_MVHTR.py stores last layer without suffix
                 legacy = f"./{raw_dir}/[raw_{data_type}]{dataset_name}.pt"
                 if os.path.exists(legacy):
                     print(f"  Layer {layer_idx}: falling back to legacy cache {legacy}")
@@ -964,7 +964,7 @@ def load_raw_data(model_name, dataset_name, layer_idx=None):
                 else:
                     raise FileNotFoundError(
                         f"Layer {layer_idx} cache not found: {cache_path}. "
-                        f"Run run_dshg_layer.py --layers {layer_idx} first."
+                        f"Run run_MVHTR_layer.py --layers {layer_idx} first."
                     )
         all_raw_data[data_type] = torch.load(cache_path, map_location=data_device, weights_only=False)
 
@@ -1143,14 +1143,14 @@ def run_ablation_C(all_raw_data, V_S, V_R, splits, config):
         tag = f"C_no_gate_dim{proj_dim}"
         print(f"\n{'='*20} {tag} {'='*20}")
 
-        # Same graph construction as full DSHG
+        # Same graph construction as full MVHTR
         builder_kwargs = {
             "proj_dim": proj_dim,
             "V_S": V_S,
             "V_R": V_R,
             "tau": config["tau"],
         }
-        # Build with build_dual_hypergraph (full DSHG construction)
+        # Build with build_dual_hypergraph (full MVHTR construction)
         from hypergraph_builder import build_dual_hypergraph
 
         def _build(attn_weights, hidden_states, prompt_len, label, **kw):
@@ -1337,7 +1337,7 @@ def print_summary(all_results):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="DSHG Ablation Studies")
+    parser = argparse.ArgumentParser(description="MVHTR Ablation Studies")
     parser.add_argument("--model_name", type=str, default="Qwen2.5-7B-Instruct")
     parser.add_argument("--dataset_name", type=str, default="nq_open")
     parser.add_argument("--variant", type=str, default="F",
@@ -1405,7 +1405,7 @@ def main():
             all_results.update(res_F)
 
         # Save per-layer results
-        save_dir = f"./dshg_ablation_result/{args.model_name}/{layer_tag}"
+        save_dir = f"./MVHTR_ablation_result/{args.model_name}/{layer_tag}"
         os.makedirs(save_dir, exist_ok=True)
         save_path = f"{save_dir}/[{args.dataset_name}]ablation.json"
         # Convert float values for JSON serialization

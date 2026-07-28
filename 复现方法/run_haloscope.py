@@ -11,7 +11,7 @@ Faithfully follows haloscope/hal_det_llama.py + linear_probe.py:
 Label convention (matching HaloScope):
   known (correct) → 1 (factual), unknown (hallucination) → 0
 
-Uses cached layer data from run_dshg_layer.py (no LLM loading).
+Uses cached layer data from run_MVHTR_layer.py (no LLM loading).
 
 Usage:
     python run_haloscope.py --model_name Llama-3.1-8B \
@@ -32,7 +32,7 @@ from sklearn.decomposition import PCA
 from sklearn.metrics import roc_auc_score
 from tqdm import tqdm
 
-from dshg_ablation import split_raw_data
+from MVHTR_ablation import split_raw_data
 
 
 # ============================================================
@@ -175,7 +175,7 @@ def mlp_score(classifier, features, device="cuda"):
 # ============================================================
 
 def discover_cached_layers(model_name, dataset_name):
-    raw_dir = f"./dshg_graph_data/{model_name}"
+    raw_dir = f"./MVHTR_hidden_attention_data/{model_name}"
     layers = set()
     if not os.path.isdir(raw_dir):
         return []
@@ -196,7 +196,7 @@ def load_all_layers(model_name, dataset_name, layer_indices):
         labels: [N_total]  (1=known/correct, 0=unknown/hallucination)
     """
     # Load first layer to get total sample count + labels
-    raw_dir = f"./dshg_graph_data/{model_name}"
+    raw_dir = f"./MVHTR_hidden_attention_data/{model_name}"
     all_raw = {}
     for dt in ["known", "unknown"]:
         cache = f"./{raw_dir}/[raw_{dt}]{dataset_name}_layer{layer_indices[0]}.pt"
@@ -391,7 +391,7 @@ def main():
 
     datasets = [d.strip() for d in args.datasets.split(",")]
     device = torch.device(args.device if torch.cuda.is_available() else "cpu")
-    save_dir = args.save_dir or f"./dshg_result/{args.model_name}/haloscope"
+    save_dir = args.save_dir or f"./MVHTR_result/{args.model_name}/haloscope"
     os.makedirs(save_dir, exist_ok=True)
 
     print("=" * 50)
@@ -407,7 +407,7 @@ def main():
     for ds in datasets:
         cached = discover_cached_layers(args.model_name, ds)
         if not cached:
-            print(f"\n[{ds}] No cached layers. Run run_dshg_layer.py first.")
+            print(f"\n[{ds}] No cached layers. Run run_MVHTR_layer.py first.")
             all_results[ds] = None
             continue
 

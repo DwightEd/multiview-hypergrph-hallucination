@@ -16,7 +16,7 @@ Two label sources (--label_source):
 
   harp_cache (recommended for tydiqa):
       Label = 1 if question is in HARP-Code's [known]{ds}.jsonl (model can answer,
-      judged by BLEURT/ROUGE across 10 beams in run_dshg.py) else 0.
+      judged by BLEURT/ROUGE across 10 beams in run_MVHTR.py) else 0.
       Same 440 questions used by all other HARP-Code baselines (RMD, LexSim, SemEnt).
       Gives balanced labels and comparable AUROC across baselines.
 
@@ -289,7 +289,7 @@ def load_harp_questions(model_name, dataset_name):
     if not os.path.exists(known_path) or not os.path.exists(unknown_path):
         raise FileNotFoundError(
             f"HARP-Code jsonl not found:\n  {known_path}\n  {unknown_path}\n"
-            f"Run run_dshg.py first."
+            f"Run run_MVHTR.py first."
         )
     return jsonlload(known_path), jsonlload(unknown_path)
 
@@ -363,7 +363,7 @@ def run_dataset_harp(model, tokenizer, dataset_name, model_name, device, args, m
                      stop_eos_ids=None, bad_words_ids=None):
     """HARP-Code label mode: use known/unknown jsonl as ground-truth labels.
 
-    Label: known  → 1 (model can answer, per BLEURT/ROUGE judging in run_dshg.py)
+    Label: known  → 1 (model can answer, per BLEURT/ROUGE judging in run_MVHTR.py)
            unknown → 0 (model hallucinates all beams)
 
     Consistent with all other HARP-Code baselines (RMD, LexSim, SemEnt, etc.).
@@ -533,7 +533,7 @@ def main():
     # Now that selected_layer is resolved, construct save_dir (avoids "LNone" in path)
     if not args.save_dir:
         args.save_dir = (
-            f"./dshg_result/{args.model_name}/eigenscore_original/"
+            f"./MVHTR_result/{args.model_name}/eigenscore_original/"
             f"{args.label_source}/{args.aggregation}_{args.score_formula}"
             f"_L{args.selected_layer}_N{args.num_generations}_{args.dtype}_S{args.seed}"
         )

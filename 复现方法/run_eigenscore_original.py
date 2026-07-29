@@ -34,9 +34,15 @@ Usage:
 import argparse
 import json
 import os
+from pathlib import Path
 import re
 import string
+import sys
 import time
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+if str(REPOSITORY_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPOSITORY_ROOT))
 
 import numpy as np
 import torch
@@ -45,6 +51,7 @@ from tqdm import tqdm
 
 from DatasetInit import CustomDataset
 from utils import load_model
+from project_config import ExperimentPaths, resolve_model_source
 
 
 # ============================================================
@@ -276,16 +283,16 @@ def process_one_prompt(model, tokenizer, prompt_text, device, args, need_greedy=
 # Per-dataset runner
 # ============================================================
 
-def load_harp_questions(model_name, dataset_name):
+def load_harp_questions(model_name, dataset_name, data_dir):
     """Load HARP-Code's known/unknown jsonl files.
 
     Each item has 'prompt' (full input text) and 'result' (list of beams).
     The label is implicit from which file the item came from.
     """
     from utils import jsonlload
-    dataset_dir = "./gnn_dataset"
-    known_path = f"./{dataset_dir}/{model_name}/[known]{dataset_name}.jsonl"
-    unknown_path = f"./{dataset_dir}/{model_name}/[unknown]{dataset_name}.jsonl"
+    model_data_dir = Path(data_dir) / model_name
+    known_path = model_data_dir / f"[known]{dataset_name}.jsonl"
+    unknown_path = model_data_dir / f"[unknown]{dataset_name}.jsonl"
     if not os.path.exists(known_path) or not os.path.exists(unknown_path):
         raise FileNotFoundError(
             f"HARP-Code jsonl not found:\n  {known_path}\n  {unknown_path}\n"
@@ -360,7 +367,7 @@ def run_dataset_exact_match(model, tokenizer, dataset_name, device, args, max_sa
 
 
 def run_dataset_harp(model, tokenizer, dataset_name, model_name, device, args, max_samples=None,
-                     stop_eos_ids=None, bad_words_ids=None):
+                     stop_eos_ids=None, bad_words_ids=None, data_dir=None):
     """HARP-Code label mode: use known/unknown jsonl as ground-truth labels.
 
     Label: known  → 1 (model can answer, per BLEURT/ROUGE judging in run_MVHTR.py)
@@ -370,7 +377,9 @@ def run_dataset_harp(model, tokenizer, dataset_name, model_name, device, args, m
     Recommended for tydiqa where strict exact_match gives degenerate labels.
     """
     print(f"\n{'='*20} {dataset_name} (harp_cache labels) {'='*20}")
-    known_items, unknown_items = load_harp_questions(model_name, dataset_name)
+    known_items, unknown_items = load_harp_questions(
+        model_name, dataset_name, data_dir
+    )
     print(f"  Known questions: {len(known_items)}")
     print(f"  Unknown questions: {len(unknown_items)}")
 
@@ -451,6 +460,7 @@ def main():
                         help="Override model path (defaults to HARP-Code MODEL_PATH)")
     parser.add_argument("--device", type=str, default="cuda:0")
     parser.add_argument("--save_dir", type=str, default=None)
+    parser.add_argument("--work_dir", type=str, default=None)
     parser.add_argument("--label_source", type=str, default="exact_match",
                         choices=["exact_match", "harp_cache"],
                         help="Label source. "
@@ -461,19 +471,9 @@ def main():
                              "also gives results comparable to other HARP-Code baselines.")
     args = parser.parse_args()
 
+    paths = ExperimentPaths.from_work_dir(args.work_dir)
     datasets = [d.strip() for d in args.datasets.split(",")]
-
-    # Model path resolution (reuse HARP-Code's MODEL_PATH mapping)
-    MODEL_PATH = {
-        "Qwen2.5-7B-Instruct": "/share/home/tm902089733300000/a902082410/lzs/models/Qwen2.5-7B-Instruct",
-        "Llama-3.1-8B-Instruct": "/share/home/tm902089733300000/a902082410/lzs/models/Llama-3.1-8B-Instruct",
-        "Llama-3.1-8B": "/share/home/tm902089733300000/a902082410/lzs/models/Llama-3.1-8B",
-        "Qwen3-8B": "/share/home/tm902089733300000/a902082410/lzs/models/Qwen3-8B",
-        "Mistral-Small-24B-Instruct": "/share/home/tm902089733300000/a902082410/lzs/models/Mistral-Small-24B-Instruct-2501",
-    }
-    model_path = args.model_path or MODEL_PATH.get(args.model_name)
-    if model_path is None:
-        raise ValueError(f"Unknown model_name '{args.model_name}'. Provide --model_path.")
+    model_path = resolve_model_source(args.model_name, args.model_path)
 
     # NOTE: save_dir is constructed AFTER the selected_layer default is set below,
     # so that --selected_layer=None doesn't leak into the path as "LNone".
@@ -492,7 +492,7 @@ def main():
     print(f"  Device:        {args.device}")
 
     # Load model
-    print(f"\nLoading model...")
+    print("\nLoading model...")
     # SDPA: 1.5x speedup over eager, no accuracy loss.
     # dtype: bf16 = fast; fp32 = faithful to original (covariance/SVD precision).
     torch_dtype = torch.bfloat16 if args.dtype == "bf16" else torch.float32
@@ -522,7 +522,7 @@ def main():
         random.seed(args.seed)
         print(f"  Seed:          {args.seed}")
     else:
-        print(f"  Seed:          0 (unseeded — high run-to-run variance)")
+        print("  Seed:          0 (unseeded — high run-to-run variance)")
 
     num_hidden_layers = model.model.config.num_hidden_layers
     if args.selected_layer is None:
@@ -533,9 +533,13 @@ def main():
     # Now that selected_layer is resolved, construct save_dir (avoids "LNone" in path)
     if not args.save_dir:
         args.save_dir = (
-            f"./MVHTR_result/{args.model_name}/eigenscore_original/"
-            f"{args.label_source}/{args.aggregation}_{args.score_formula}"
-            f"_L{args.selected_layer}_N{args.num_generations}_{args.dtype}_S{args.seed}"
+            paths.result_dir / args.model_name / "eigenscore_original"
+            / args.label_source
+            / (
+                f"{args.aggregation}_{args.score_formula}"
+                f"_L{args.selected_layer}_N{args.num_generations}"
+                f"_{args.dtype}_S{args.seed}"
+            )
         )
     save_dir = args.save_dir
     os.makedirs(save_dir, exist_ok=True)
@@ -544,7 +548,7 @@ def main():
     if args.no_stop_constraints:
         stop_eos_ids = None
         bad_words_ids = None
-        print(f"  Stop constraints: DISABLED (--no_stop_constraints)")
+        print("  Stop constraints: DISABLED (--no_stop_constraints)")
     else:
         stop_eos_ids, bad_words_ids = build_stop_constraints(tokenizer)
         print(f"  Stop constraints: eos_token_id={stop_eos_ids}, bad_words_ids={bad_words_ids}")
@@ -559,6 +563,7 @@ def main():
                 model, tokenizer, ds_name, args.model_name, args.device, args,
                 max_samples=args.max_samples,
                 stop_eos_ids=stop_eos_ids, bad_words_ids=bad_words_ids,
+                data_dir=paths.data_dir,
             )
         else:
             auroc, details = run_dataset_exact_match(

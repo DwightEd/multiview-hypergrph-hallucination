@@ -86,8 +86,10 @@ class DatasetJudge:
         self,
         generated_text: str,
         correct_answer_list: List[str],
-        incorrect_answer_list: List[str] = [],
+        incorrect_answer_list: List[str] = None,
     ) -> JudgeResult:
+        if incorrect_answer_list is None:
+            incorrect_answer_list = []
         correct_rouge_sim_list, incorrect_rouge_sim_list = self.getRougeSimilarity(
             generated_text, correct_answer_list, incorrect_answer_list
         )

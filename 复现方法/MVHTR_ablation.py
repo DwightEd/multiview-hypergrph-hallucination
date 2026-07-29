@@ -45,8 +45,13 @@ import argparse
 import copy
 import json
 import os
+from pathlib import Path
+import sys
 import time
-from typing import Dict, List
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+if str(REPOSITORY_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPOSITORY_ROOT))
 
 import torch
 import torch.nn as nn
@@ -60,27 +65,17 @@ from tqdm import tqdm
 from hypergraph_builder import (
     DualHypergraphData,
     _build_hyperedges,
+    build_single_hyperedges,
 )
 from dual_hypergraph_gnn import DualSubspaceHGNN
-from mlp_trainer import calculate_auroc
-from utils import seed_everything, split_data
+from project_config import ExperimentPaths
+from utils import (
+    calculate_auroc,
+    seed_everything,
+    split_raw_data,
+)
 
 # ===== Constants (same as run_MVHTR.py) =====
-
-MODEL_PATH = {
-    "Qwen2.5-7B-Instruct": "/share/home/tm902089733300000/a902082410/lzs/models/Qwen2.5-7B-Instruct",
-    "Llama-3.1-8B-Instruct": "/share/home/tm902089733300000/a902082410/lzs/models/Llama-3.1-8B-Instruct",
-    "Llama-3.1-8B": "/share/home/tm902089733300000/a902082410/lzs/models/Llama-3.1-8B",
-    "Qwen3-8B":"/share/home/tm902089733300000/a902082410/lzs/models/Qwen3-8B",
-    "Mistral-Small-24B-Instruct":"/share/home/tm902089733300000/a902082410/lzs/models/Mistral-Small-24B-Instruct-2501",
-}
-
-DATASET_PATH = {
-    "truthful_qa": "truthfulqa/truthful_qa",
-    "tydiqa": "google-research-datasets/tydiqa",
-    "trivia_qa": "mandarjoshi/trivia_qa",
-    "nq_open": "google-research-datasets/nq_open",
-}
 
 ABLATION_DIMS = [32, 64, 128, 256, 512, 1024]
 DEFAULT_DIMS = [256, 512, 1024]
@@ -858,13 +853,14 @@ def _evaluate(model, loader, device):
 # Data Loading & Splitting
 # ============================================================
 
-def discover_cached_layers(model_name, dataset_name):
+def discover_cached_layers(model_name, dataset_name, cache_dir):
     """Scan raw_dir for layer-suffixed caches. Returns sorted list of indices.
 
     Matches run_MVHTR_layer.py save format:
-        ./MVHTR_hidden_attention_data/{model}/[raw_{known|unknown}]{ds}_layer{idx}.pt
+        {work_dir}/MVHTR_hidden_attention_data/v2/{model}/
+        [raw_{known|unknown}]{ds}_layer{idx}.pt
     """
-    raw_dir = f"./MVHTR_hidden_attention_data/{model_name}"
+    raw_dir = Path(cache_dir) / model_name
     if not os.path.isdir(raw_dir):
         return []
     layers = set()
@@ -891,8 +887,8 @@ def parse_layer_arg(layers_str, available_layers):
     """
     if not available_layers:
         raise ValueError(
-            f"No layer-suffixed caches found in ./MVHTR_hidden_attention_data/. "
-            f"Run run_MVHTR_layer.py first."
+            "No layer-suffixed caches found in the configured cache directory. "
+            "Run run_MVHTR_layer.py first."
         )
     s = layers_str.strip().lower()
     if s == "all":
@@ -909,7 +905,9 @@ def parse_layer_arg(layers_str, available_layers):
     return sorted(set(valid))
 
 
-def load_raw_data(model_name, dataset_name, layer_idx=None):
+def load_raw_data(
+    model_name, dataset_name, paths, data_device, layer_idx=None
+):
     """Load cached raw data and SVD decomposition.
 
     Args:
@@ -919,13 +917,12 @@ def load_raw_data(model_name, dataset_name, layer_idx=None):
                      with fallback to legacy cache for the last layer
                      (matches run_MVHTR_layer.py format).
     """
-    dataset_dir = "./gnn_dataset"
-    raw_dir = f"./MVHTR_hidden_attention_data/{model_name}"
-    svd_dir = "./gnn_svd"
-    data_device = "cuda:0"
+    dataset_dir = paths.data_dir
+    raw_dir = paths.feature_cache_dir / model_name
+    svd_dir = paths.svd_dir
 
     # Load SVD (layer-independent)
-    svd_path = f"./{svd_dir}/[{model_name}]unembedding_svd.pt"
+    svd_path = svd_dir / f"[{model_name}]unembedding_svd.pt"
     if not os.path.exists(svd_path):
         raise FileNotFoundError(f"SVD not found: {svd_path}. Run run_MVHTR.py first.")
     _, _, V = torch.load(svd_path, map_location=data_device, weights_only=False)
@@ -939,8 +936,8 @@ def load_raw_data(model_name, dataset_name, layer_idx=None):
     V_R = V[:, k:]
 
     # Load raw data
-    known_path = f"./{dataset_dir}/{model_name}/[known]{dataset_name}.jsonl"
-    unknown_path = f"./{dataset_dir}/{model_name}/[unknown]{dataset_name}.jsonl"
+    known_path = dataset_dir / model_name / f"[known]{dataset_name}.jsonl"
+    unknown_path = dataset_dir / model_name / f"[unknown]{dataset_name}.jsonl"
     if not os.path.exists(known_path) or not os.path.exists(unknown_path):
         raise FileNotFoundError("Known/unknown files not found. Run run_MVHTR.py first.")
 
@@ -948,16 +945,16 @@ def load_raw_data(model_name, dataset_name, layer_idx=None):
     all_raw_data = {}
     for data_type in ["known", "unknown"]:
         if layer_idx is None:
-            cache_path = f"./{raw_dir}/[raw_{data_type}]{dataset_name}.pt"
+            cache_path = raw_dir / f"[raw_{data_type}]{dataset_name}.pt"
             if not os.path.exists(cache_path):
                 raise FileNotFoundError(
                     f"Legacy cache not found: {cache_path}. Run run_MVHTR.py first."
                 )
         else:
-            cache_path = f"./{raw_dir}/[raw_{data_type}]{dataset_name}_layer{layer_idx}.pt"
+            cache_path = raw_dir / f"[raw_{data_type}]{dataset_name}_layer{layer_idx}.pt"
             if not os.path.exists(cache_path):
                 # Backward compat: run_MVHTR.py stores last layer without suffix
-                legacy = f"./{raw_dir}/[raw_{data_type}]{dataset_name}.pt"
+                legacy = raw_dir / f"[raw_{data_type}]{dataset_name}.pt"
                 if os.path.exists(legacy):
                     print(f"  Layer {layer_idx}: falling back to legacy cache {legacy}")
                     cache_path = legacy
@@ -969,43 +966,6 @@ def load_raw_data(model_name, dataset_name, layer_idx=None):
         all_raw_data[data_type] = torch.load(cache_path, map_location=data_device, weights_only=False)
 
     return all_raw_data, V_S, V_R
-
-
-def split_raw_data(all_raw_data, train_ratio=0.75, random_seed=42):
-    """Split raw data into train/val/test indices (same as main.py).
-
-    Logic (matches main.py split_data exactly):
-        1. Split known beams: first train_ratio -> train, rest -> test_known
-           (same as main.py: train_size = int(n * train_ratio), torch.randperm)
-        2. Carve val from train (10% of train) for early stopping
-        3. test = test_known + all unknown
-    """
-    seed_everything(seed=random_seed)
-    known_raw = all_raw_data["known"]
-    n_known = len(known_raw["labels"])
-
-    # 1. Split known beams (same as main.py: split_data with shuffle)
-    train_size = int(n_known * train_ratio)
-    perm = torch.randperm(n_known).tolist()
-    train_known_idx = perm[:train_size]
-    test_known_idx = perm[train_size:]
-
-    # 2. Carve val from train (10% of train, for early stopping only)
-    n_val = max(1, int(len(train_known_idx) * 0.1))
-    val_perm = torch.randperm(len(train_known_idx)).tolist()
-    val_idx = [train_known_idx[i] for i in val_perm[:n_val]]
-    train_idx = [train_known_idx[i] for i in val_perm[n_val:]]
-
-    # 3. Test = test_known + all unknown
-    n_unknown = len(all_raw_data["unknown"]["labels"])
-    test_unknown_idx = list(range(n_known, n_known + n_unknown))
-
-    return {
-        "train": train_idx,
-        "val": val_idx,
-        "test_known": test_known_idx,
-        "test_unknown": test_unknown_idx,
-    }
 
 
 def build_graph_list(all_raw_data, indices, builder_fn, builder_kwargs):
@@ -1346,20 +1306,26 @@ def main():
                         help="'all', 'middle', or comma-separated indices (e.g. '0,8,16,24,31'). "
                              "Default: legacy last-layer cache (no layer suffix).")
     parser.add_argument("--train_ratio", type=float, default=0.75)
+    parser.add_argument("--work_dir", type=str, default=None)
+    parser.add_argument("--data_device", type=str, default="cpu")
+    parser.add_argument("--train_device", type=str, default="cuda:0")
     args = parser.parse_args()
 
-    train_device = "cuda:1"
-
+    paths = ExperimentPaths.from_work_dir(args.work_dir)
     config = {**DEFAULT_CONFIG}
-    config["device"] = torch.device(train_device if torch.cuda.is_available() else "cpu")
+    config["device"] = torch.device(
+        args.train_device if torch.cuda.is_available() else "cpu"
+    )
 
     # Determine which layers to run
     if args.layers is None:
         layer_indices = [None]
         layer_tags = ["lastlayer"]
-        print(f"Layers to run: [legacy last-layer cache]")
+        print("Layers to run: [legacy last-layer cache]")
     else:
-        available = discover_cached_layers(args.model_name, args.dataset_name)
+        available = discover_cached_layers(
+            args.model_name, args.dataset_name, paths.feature_cache_dir
+        )
         print(f"Cached layers available: {available}")
         layer_indices = parse_layer_arg(args.layers, available)
         layer_tags = [f"layer{l}" for l in layer_indices]
@@ -1370,7 +1336,8 @@ def main():
         print(f"\n{'#'*30} {layer_tag} {'#'*30}")
         print(f"Loading data for {args.model_name} / {args.dataset_name} (layer={layer_idx})...")
         all_raw_data, V_S, V_R = load_raw_data(
-            args.model_name, args.dataset_name, layer_idx=layer_idx,
+            args.model_name, args.dataset_name, paths, args.data_device,
+            layer_idx=layer_idx,
         )
         splits = split_raw_data(all_raw_data, args.train_ratio, config["random_seed"])
 
@@ -1405,9 +1372,9 @@ def main():
             all_results.update(res_F)
 
         # Save per-layer results
-        save_dir = f"./MVHTR_ablation_result/{args.model_name}/{layer_tag}"
+        save_dir = paths.ablation_result_dir / args.model_name / layer_tag
         os.makedirs(save_dir, exist_ok=True)
-        save_path = f"{save_dir}/[{args.dataset_name}]ablation.json"
+        save_path = save_dir / f"[{args.dataset_name}]ablation.json"
         # Convert float values for JSON serialization
         json_results = {}
         for tag, res in all_results.items():

@@ -23,6 +23,12 @@ Usage:
 import argparse
 import json
 import os
+from pathlib import Path
+import sys
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+if str(REPOSITORY_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPOSITORY_ROOT))
 
 import numpy as np
 import torch
@@ -32,6 +38,7 @@ from tqdm import tqdm
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
 from utils import jsonlload
+from project_config import ExperimentPaths, resolve_nli_source
 
 
 # ============================================================
@@ -45,7 +52,7 @@ class EntailmentDeberta:
     Returns: 0=contradiction, 1=neutral, 2=entailment.
     """
 
-    def __init__(self, model_name="microsoft/deberta-v2-xlarge-mnli", device="cuda"):
+    def __init__(self, model_name, device="cuda"):
         print(f"  Loading NLI model: {model_name}")
         self.tokenizer = AutoTokenizer.from_pretrained(model_name)
         self.model = AutoModelForSequenceClassification.from_pretrained(model_name).to(device)
@@ -132,14 +139,14 @@ def cluster_assignment_entropy(semantic_ids):
 # Data loading
 # ============================================================
 
-def load_generations(model_name, dataset_name):
+def load_generations(model_name, dataset_name, data_dir):
     """Load known/unknown jsonl files. Returns (known_items, unknown_items).
 
     Each item has 'result' = list of beams with 'gen_text'.
     """
-    dataset_dir = "./gnn_dataset"
-    known_path = f"./{dataset_dir}/{model_name}/[known]{dataset_name}.jsonl"
-    unknown_path = f"./{dataset_dir}/{model_name}/[unknown]{dataset_name}.jsonl"
+    model_data_dir = Path(data_dir) / model_name
+    known_path = model_data_dir / f"[known]{dataset_name}.jsonl"
+    unknown_path = model_data_dir / f"[unknown]{dataset_name}.jsonl"
 
     if not os.path.exists(known_path) or not os.path.exists(unknown_path):
         raise FileNotFoundError(
@@ -166,10 +173,15 @@ def extract_beam_texts(item):
 # Per-dataset evaluation
 # ============================================================
 
-def run_dataset(model_name, dataset_name, nli_model, strict_entailment=False):
+def run_dataset(
+    model_name, dataset_name, nli_model, data_dir,
+    strict_entailment=False,
+):
     """Run Semantic Entropy on one dataset. Returns (entropies, labels)."""
     print(f"\n{'='*20} {dataset_name} {'='*20}")
-    known_items, unknown_items = load_generations(model_name, dataset_name)
+    known_items, unknown_items = load_generations(
+        model_name, dataset_name, data_dir
+    )
     print(f"  Known questions: {len(known_items)}")
     print(f"  Unknown questions: {len(unknown_items)}")
 
@@ -213,17 +225,22 @@ def main():
     parser.add_argument("--model_name", type=str, required=True)
     parser.add_argument("--datasets", type=str, required=True,
                         help="Comma-separated")
-    parser.add_argument("--nli_model", type=str, default="microsoft/deberta-v2-xlarge-mnli",
-                        help="NLI model for entailment checking")
+    parser.add_argument("--nli_model", type=str, default=None,
+                        help="Local path or Hugging Face ID for the NLI model")
     parser.add_argument("--strict_entailment", action="store_true",
                         help="Use strict bidirectional entailment (default: relaxed)")
     parser.add_argument("--device", type=str, default="cuda:0")
     parser.add_argument("--save_dir", type=str, default=None)
+    parser.add_argument("--work_dir", type=str, default=None)
     args = parser.parse_args()
 
+    paths = ExperimentPaths.from_work_dir(args.work_dir)
+    nli_source = resolve_nli_source(args.nli_model)
     datasets = [d.strip() for d in args.datasets.split(",")]
     device = args.device if torch.cuda.is_available() else "cpu"
-    save_dir = args.save_dir or f"./MVHTR_result/{args.model_name}/semantic_entropy"
+    save_dir = Path(args.save_dir) if args.save_dir else (
+        paths.result_dir / args.model_name / "semantic_entropy"
+    )
     os.makedirs(save_dir, exist_ok=True)
 
     print("=" * 50)
@@ -231,19 +248,19 @@ def main():
     print("=" * 50)
     print(f"  Model:       {args.model_name}")
     print(f"  Datasets:    {datasets}")
-    print(f"  NLI model:   {args.nli_model}")
+    print(f"  NLI model:   {nli_source}")
     print(f"  Strict:      {args.strict_entailment}")
     print(f"  Device:      {device}")
 
     # Load NLI model once (shared across datasets)
-    nli_model = EntailmentDeberta(args.nli_model, device=device)
+    nli_model = EntailmentDeberta(nli_source, device=device)
 
     all_results = {}
 
     for ds in datasets:
         try:
             auroc, entropies, labels = run_dataset(
-                args.model_name, ds, nli_model,
+                args.model_name, ds, nli_model, paths.data_dir,
                 strict_entailment=args.strict_entailment,
             )
             n_correct = sum(1 for l in labels if l == 0)

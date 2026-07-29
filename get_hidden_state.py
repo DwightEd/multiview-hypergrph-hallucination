@@ -5,7 +5,7 @@ from typing import List
 import torch
 from tqdm import tqdm
 
-from utils import ModelHook, jsonlload, load_model
+from utils import ModelHook
 
 
 @dataclass

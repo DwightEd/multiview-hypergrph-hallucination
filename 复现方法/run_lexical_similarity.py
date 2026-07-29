@@ -47,6 +47,12 @@ Usage:
 import argparse
 import json
 import os
+from pathlib import Path
+import sys
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+if str(REPOSITORY_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPOSITORY_ROOT))
 
 import numpy as np
 import torch
@@ -55,6 +61,7 @@ from sklearn.metrics import roc_auc_score
 from tqdm import tqdm
 
 from utils import jsonlload, load_model
+from project_config import ExperimentPaths, resolve_model_source
 
 
 # ============================================================
@@ -96,11 +103,11 @@ def get_lexical_sim(generated_texts):
 # Data loading
 # ============================================================
 
-def load_generations(model_name, dataset_name):
+def load_generations(model_name, dataset_name, data_dir):
     """Load known/unknown jsonl files."""
-    dataset_dir = "./gnn_dataset"
-    known_path = f"./{dataset_dir}/{model_name}/[known]{dataset_name}.jsonl"
-    unknown_path = f"./{dataset_dir}/{model_name}/[unknown]{dataset_name}.jsonl"
+    model_data_dir = Path(data_dir) / model_name
+    known_path = model_data_dir / f"[known]{dataset_name}.jsonl"
+    unknown_path = model_data_dir / f"[unknown]{dataset_name}.jsonl"
 
     if not os.path.exists(known_path) or not os.path.exists(unknown_path):
         raise FileNotFoundError(
@@ -167,10 +174,12 @@ def generate_samples(model, tokenizer, prompt, n_samples, temperature, device,
 # Per-dataset evaluation
 # ============================================================
 
-def run_dataset_cached(model_name, dataset_name):
+def run_dataset_cached(model_name, dataset_name, data_dir):
     """Cached mode: use beam-search outputs in jsonl. Returns (auroc, scores, labels)."""
     print(f"\n{'='*20} {dataset_name} (cached beam search) {'='*20}")
-    known_items, unknown_items = load_generations(model_name, dataset_name)
+    known_items, unknown_items = load_generations(
+        model_name, dataset_name, data_dir
+    )
     print(f"  Known items: {len(known_items)}, Unknown items: {len(unknown_items)}")
 
     all_scores = []
@@ -201,11 +210,13 @@ def run_dataset_cached(model_name, dataset_name):
 
 
 def run_dataset_sampling(model, tokenizer, model_name, dataset_name, device,
-                         n_samples, temperature, max_new_tokens=64):
+                         data_dir, n_samples, temperature, max_new_tokens=64):
     """Sampling mode: re-generate N samples per question with temperature sampling.
     This is the faithful reproduction of Lin et al. 2022 / EigenScore."""
     print(f"\n{'='*20} {dataset_name} (temperature sampling, T={temperature}, N={n_samples}) {'='*20}")
-    known_items, unknown_items = load_generations(model_name, dataset_name)
+    known_items, unknown_items = load_generations(
+        model_name, dataset_name, data_dir
+    )
     print(f"  Known questions: {len(known_items)}, Unknown questions: {len(unknown_items)}")
 
     all_scores = []
@@ -243,15 +254,6 @@ def run_dataset_sampling(model, tokenizer, model_name, dataset_name, device,
 # Main
 # ============================================================
 
-MODEL_PATH = {
-    "Qwen2.5-7B-Instruct": "/share/home/tm902089733300000/a902082410/lzs/models/Qwen2.5-7B-Instruct",
-    "Llama-3.1-8B-Instruct": "/share/home/tm902089733300000/a902082410/lzs/models/Llama-3.1-8B-Instruct",
-    "Llama-3.1-8B": "/share/home/tm902089733300000/a902082410/lzs/models/Llama-3.1-8B",
-    "Qwen3-8B": "/share/home/tm902089733300000/a902082410/lzs/models/Qwen3-8B",
-    "Mistral-Small-24B-Instruct": "/share/home/tm902089733300000/a902082410/lzs/models/Mistral-Small-24B-Instruct-2501",
-}
-
-
 def main():
     parser = argparse.ArgumentParser(description="Lexical Similarity reproduction")
     parser.add_argument("--model_name", type=str, required=True)
@@ -270,17 +272,23 @@ def main():
     parser.add_argument("--num_samples", type=int, default=10,
                         help="N samples per question (default 10)")
     parser.add_argument("--max_new_tokens", type=int, default=64)
+    parser.add_argument("--work_dir", type=str, default=None)
     args = parser.parse_args()
 
+    paths = ExperimentPaths.from_work_dir(args.work_dir)
     datasets = [d.strip() for d in args.datasets.split(",")]
 
     # Choose decoding mode label for outputs
     if args.use_sampling:
         mode_tag = f"sampling_T{args.temperature}_N{args.num_samples}"
-        save_dir = args.save_dir or f"./MVHTR_result/{args.model_name}/lexical_similarity/{mode_tag}"
+        save_dir = Path(args.save_dir) if args.save_dir else (
+            paths.result_dir / args.model_name / "lexical_similarity" / mode_tag
+        )
     else:
         mode_tag = "cached_beamsearch"
-        save_dir = args.save_dir or f"./MVHTR_result/{args.model_name}/lexical_similarity/{mode_tag}"
+        save_dir = Path(args.save_dir) if args.save_dir else (
+            paths.result_dir / args.model_name / "lexical_similarity" / mode_tag
+        )
     os.makedirs(save_dir, exist_ok=True)
 
     print("=" * 60)
@@ -288,20 +296,18 @@ def main():
     print("=" * 60)
     print(f"  Model:    {args.model_name}")
     print(f"  Datasets: {datasets}")
-    print(f"  Metric:   ROUGE-L F1 (use_stemmer=True)")
+    print("  Metric:   ROUGE-L F1 (use_stemmer=True)")
     if args.use_sampling:
-        print(f"  Mode:     TEMPERATURE SAMPLING (faithful to Lin et al. 2022)")
+        print("  Mode:     TEMPERATURE SAMPLING (faithful to Lin et al. 2022)")
         print(f"            T={args.temperature}, N={args.num_samples}, top_p=0.95, top_k=50")
     else:
-        print(f"  Mode:     CACHED beam-search data (low-diversity; AUROC~0.55 expected)")
-        print(f"            Use --use_sampling for the faithful reproduction.")
+        print("  Mode:     CACHED beam-search data (low-diversity; AUROC~0.55 expected)")
+        print("            Use --use_sampling for the faithful reproduction.")
 
     # Load model only if sampling
     model, tokenizer, device = None, None, None
     if args.use_sampling:
-        model_path = args.model_path or MODEL_PATH.get(args.model_name)
-        if model_path is None:
-            raise ValueError(f"Unknown model_name '{args.model_name}'. Provide --model_path.")
+        model_path = resolve_model_source(args.model_name, args.model_path)
         device = args.device if torch.cuda.is_available() else "cpu"
         print(f"\nLoading model: {model_path} on {device}")
         model, tokenizer = load_model(model_path, device_map=device, attn_implementation="eager")
@@ -316,10 +322,13 @@ def main():
             if args.use_sampling:
                 auroc, scores, labels = run_dataset_sampling(
                     model, tokenizer, args.model_name, ds, device,
-                    args.num_samples, args.temperature, args.max_new_tokens,
+                    paths.data_dir, args.num_samples, args.temperature,
+                    args.max_new_tokens,
                 )
             else:
-                auroc, scores, labels = run_dataset_cached(args.model_name, ds)
+                auroc, scores, labels = run_dataset_cached(
+                    args.model_name, ds, paths.data_dir
+                )
 
             n_correct = sum(1 for l in labels if l == 0)
             n_hal = sum(1 for l in labels if l == 1)

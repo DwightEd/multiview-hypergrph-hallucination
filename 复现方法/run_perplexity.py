@@ -20,6 +20,12 @@ Usage:
 import argparse
 import json
 import os
+from pathlib import Path
+import sys
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+if str(REPOSITORY_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPOSITORY_ROOT))
 
 import numpy as np
 import torch
@@ -30,7 +36,7 @@ from sklearn.metrics import roc_auc_score
 from sklearn.decomposition import PCA
 from tqdm import tqdm
 
-from utils import seed_everything
+from project_config import ExperimentPaths
 
 
 DISPLAY_NAME = {
@@ -101,8 +107,8 @@ def compute_ood_metrics(targets, predictions, tpr_thres=0.95):
 # Data loading (reuse run_MVHTR_layer.py caches)
 # ============================================================
 
-def discover_cached_layers(model_name, dataset_name):
-    raw_dir = f"./MVHTR_hidden_attention_data/{model_name}"
+def discover_cached_layers(model_name, dataset_name, cache_dir):
+    raw_dir = Path(cache_dir) / model_name
     layers = set()
     if not os.path.isdir(raw_dir):
         return []
@@ -118,15 +124,19 @@ def discover_cached_layers(model_name, dataset_name):
     return sorted(layers)
 
 
-def load_layer_raw(model_name, dataset_name, layer_idx):
+def load_layer_raw(model_name, dataset_name, layer_idx, cache_dir):
     """Load cached raw data for one layer. Returns dict or None."""
-    raw_dir = f"./MVHTR_hidden_attention_data/{model_name}"
+    raw_dir = Path(cache_dir) / model_name
     out = {}
     for data_type in ["known", "unknown"]:
-        cache_path = f"./{raw_dir}/[raw_{data_type}]{dataset_name}_layer{layer_idx}.pt"
+        cache_path = raw_dir / f"[raw_{data_type}]{dataset_name}_layer{layer_idx}.pt"
         if not os.path.exists(cache_path):
-            if layer_idx == max(discover_cached_layers(model_name, dataset_name) + [-1]):
-                old = f"./{raw_dir}/[raw_{data_type}]{dataset_name}.pt"
+            if layer_idx == max(
+                discover_cached_layers(
+                    model_name, dataset_name, cache_dir
+                ) + [-1]
+            ):
+                old = raw_dir / f"[raw_{data_type}]{dataset_name}.pt"
                 if os.path.exists(old):
                     cache_path = old
                 else:
@@ -153,14 +163,16 @@ def extract_features_from_raw(raw, local_indices):
 # ============================================================
 
 def evaluate_dataset(model_name, dataset_name, layer_idx, train_ratio,
-                     random_seed, pca_dim=None):
+                     random_seed, cache_dir, pca_dim=None):
     """Run Mahalanobis OOD detection on one dataset at one layer.
 
     Split is at QUESTION level (not beam level) to prevent leakage: all beams
     of a question go to the same split.
     """
     from utils import seed_everything as _seed
-    all_raw = load_layer_raw(model_name, dataset_name, layer_idx)
+    all_raw = load_layer_raw(
+        model_name, dataset_name, layer_idx, cache_dir
+    )
     if all_raw is None:
         return None, 0
 
@@ -297,12 +309,15 @@ def main():
     parser.add_argument("--train_ratio", type=float, default=0.75)
     parser.add_argument("--random_seed", type=int, default=42)
     parser.add_argument("--save_dir", type=str, default=None)
+    parser.add_argument("--work_dir", type=str, default=None)
     args = parser.parse_args()
 
+    paths = ExperimentPaths.from_work_dir(args.work_dir)
     datasets = [d.strip() for d in args.datasets.split(",")]
     pca_dim = args.pca_dim if args.pca_dim > 0 else None
-    model_dir = f"./MVHTR_result/{args.model_name}"
-    save_dir = args.save_dir or f"{model_dir}/rmd"
+    save_dir = Path(args.save_dir) if args.save_dir else (
+        paths.result_dir / args.model_name / "rmd"
+    )
     os.makedirs(save_dir, exist_ok=True)
 
     print("=" * 50)
@@ -317,7 +332,9 @@ def main():
     layer_union = set()
 
     for ds in datasets:
-        cached = discover_cached_layers(args.model_name, ds)
+        cached = discover_cached_layers(
+            args.model_name, ds, paths.feature_cache_dir
+        )
         if not cached:
             print(f"\n[{ds}] No cached layers. Run run_MVHTR_layer.py first.")
             results[ds] = {}
@@ -341,7 +358,8 @@ def main():
         for layer_idx in tqdm(target, desc=f"  [{ds}]", leave=False):
             metrics, n = evaluate_dataset(
                 args.model_name, ds, layer_idx,
-                args.train_ratio, args.random_seed, pca_dim,
+                args.train_ratio, args.random_seed,
+                paths.feature_cache_dir, pca_dim,
             )
             if metrics is None:
                 print(f"  L{layer_idx}: FAILED (n_test={n})")

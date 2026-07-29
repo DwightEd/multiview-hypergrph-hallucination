@@ -26,7 +26,13 @@ Usage:
 import argparse
 import json
 import os
+from pathlib import Path
+import sys
 import time
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+if str(REPOSITORY_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPOSITORY_ROOT))
 
 import numpy as np
 import torch
@@ -35,6 +41,7 @@ from sklearn.metrics import roc_auc_score
 from tqdm import tqdm
 
 from utils import jsonlload, load_model
+from project_config import ExperimentPaths, resolve_model_source
 
 
 # ============================================================
@@ -103,11 +110,11 @@ def compute_ln_entropy(model, tokenizer, prompt, generation, device,
 # Data loading
 # ============================================================
 
-def load_generations(model_name, dataset_name):
+def load_generations(model_name, dataset_name, data_dir):
     """Load known/unknown jsonl files."""
-    dataset_dir = "./gnn_dataset"
-    known_path = f"./{dataset_dir}/{model_name}/[known]{dataset_name}.jsonl"
-    unknown_path = f"./{dataset_dir}/{model_name}/[unknown]{dataset_name}.jsonl"
+    model_data_dir = Path(data_dir) / model_name
+    known_path = model_data_dir / f"[known]{dataset_name}.jsonl"
+    unknown_path = model_data_dir / f"[unknown]{dataset_name}.jsonl"
 
     if not os.path.exists(known_path) or not os.path.exists(unknown_path):
         raise FileNotFoundError(
@@ -133,10 +140,15 @@ def extract_beams(item):
 # Per-dataset evaluation
 # ============================================================
 
-def run_dataset(model, tokenizer, model_name, dataset_name, device, max_samples=None):
+def run_dataset(
+    model, tokenizer, model_name, dataset_name, device, data_dir,
+    max_samples=None,
+):
     """Run LN-Entropy on one dataset. Returns (auroc, details)."""
     print(f"\n{'='*20} {dataset_name} {'='*20}")
-    known_items, unknown_items = load_generations(model_name, dataset_name)
+    known_items, unknown_items = load_generations(
+        model_name, dataset_name, data_dir
+    )
     print(f"  Known questions: {len(known_items)}")
     print(f"  Unknown questions: {len(unknown_items)}")
 
@@ -187,23 +199,17 @@ def main():
                         help="Override model path")
     parser.add_argument("--device", type=str, default="cuda:0")
     parser.add_argument("--save_dir", type=str, default=None)
+    parser.add_argument("--work_dir", type=str, default=None)
     args = parser.parse_args()
 
     datasets = [d.strip() for d in args.datasets.split(",")]
     device = args.device if torch.cuda.is_available() else "cpu"
 
-    MODEL_PATH = {
-        "Qwen2.5-7B-Instruct": "/share/home/tm902089733300000/a902082410/lzs/models/Qwen2.5-7B-Instruct",
-        "Llama-3.1-8B-Instruct": "/share/home/tm902089733300000/a902082410/lzs/models/Llama-3.1-8B-Instruct",
-        "Llama-3.1-8B": "/share/home/tm902089733300000/a902082410/lzs/models/Llama-3.1-8B",
-        "Qwen3-8B": "/share/home/tm902089733300000/a902082410/lzs/models/Qwen3-8B",
-        "Mistral-Small-24B-Instruct": "/share/home/tm902089733300000/a902082410/lzs/models/Mistral-Small-24B-Instruct-2501",
-    }
-    model_path = args.model_path or MODEL_PATH.get(args.model_name)
-    if model_path is None:
-        raise ValueError(f"Unknown model_name '{args.model_name}'. Provide --model_path.")
-
-    save_dir = args.save_dir or f"./MVHTR_result/{args.model_name}/ln_entropy"
+    paths = ExperimentPaths.from_work_dir(args.work_dir)
+    model_path = resolve_model_source(args.model_name, args.model_path)
+    save_dir = Path(args.save_dir) if args.save_dir else (
+        paths.result_dir / args.model_name / "ln_entropy"
+    )
     os.makedirs(save_dir, exist_ok=True)
 
     print("=" * 50)
@@ -214,7 +220,7 @@ def main():
     print(f"  Device:   {device}")
 
     # Load model
-    print(f"\nLoading model...")
+    print("\nLoading model...")
     model, tokenizer = load_model(model_path, device_map=device, attn_implementation="eager")
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
@@ -227,6 +233,7 @@ def main():
         try:
             auroc, details = run_dataset(
                 model, tokenizer, args.model_name, ds, device,
+                paths.data_dir,
                 max_samples=args.max_samples,
             )
             elapsed = time.time() - t0

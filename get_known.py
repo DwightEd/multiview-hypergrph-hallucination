@@ -3,10 +3,10 @@ import os
 from dataclasses import asdict, dataclass
 from typing import List
 
-import torch
 from tqdm import tqdm
 
 from DatasetJudge import DatasetJudge, JudgeResult
+from project_config import resolve_model_source
 from utils import load_model
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from DatasetInit import CustomDataset
@@ -153,20 +153,27 @@ def get_isKnown(
     return known_list, unknown_list
 
 
-def main(known_save_path: str, unknown_save_path: str):
+def main(
+    known_save_path: str,
+    unknown_save_path: str,
+    model_name: str = "Qwen2.5-7B-Instruct",
+    dataset_name: str = "truthful_qa",
+    model_path: str = None,
+    bleurt_model_path: str = None,
+):
     judge = DatasetJudge(
         rouge_threshold=0.7,
         sen_sim_threshold=0.5,
         correct_advantage=0.05,
-        bleurt_model_path="/home/hust1/model/BLEURT-20",
+        bleurt_model_path=resolve_model_source(
+            "BLEURT-20", bleurt_model_path
+        ),
     )
 
-    ds = CustomDataset("truthful_qa")
+    ds = CustomDataset(dataset_name)
 
-    model_quantity = "Qwen2.5-7B-Instruct"
-    model_name = f"/home/hust1/model/{model_quantity}"
     model, tokenizer = load_model(
-        model_name,
+        resolve_model_source(model_name, model_path),
         # torch_dtype="auto",
         device_map="auto",
         attn_implementation="eager",

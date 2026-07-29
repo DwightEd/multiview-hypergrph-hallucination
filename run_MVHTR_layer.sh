@@ -41,7 +41,8 @@ for config in "${CONFIGS[@]}"; do
             --train_ratio "${train_ratio}" \
             --train_batch_size "${train_batch_size}" \
             --train_epochs "${train_epochs}" \
-            --train_step_log 10
+            --train_step_log 10 \
+            --seeds "${seed}"
 
         echo ""
     done

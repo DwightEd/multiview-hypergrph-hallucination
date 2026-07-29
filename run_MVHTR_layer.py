@@ -14,7 +14,6 @@ import argparse
 from dataclasses import asdict
 import json
 import os
-import time
 
 import numpy as np
 import torch
@@ -22,36 +21,20 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from DatasetInit import CustomDataset
+from DatasetInit import CustomDataset, PROMPT_TEMPLATE
 from DatasetJudge import DatasetJudge
 from get_hidden_state import get_hidden_state, InputQA
 from get_known import get_isKnown
 from hypergraph_builder import build_dual_hypergraph
 from hypergraph_trainer import train_hg
-from utils import jsonlload, load_model, seed_everything,split_raw_data, prepare_splits
-
-
-MODEL_PATH = {
-    "Qwen2.5-7B-Instruct": "/model_path/Qwen2.5-7B-Instruct",
-    "Llama-3.1-8B": "/model_path/Llama-3.1-8B",
-    "Qwen3-8B": "/model_path/Qwen3-8B",
-    "Qwen3-14B": "/model_path/Qwen3-14B",
-    "BLEURT-20": "/model_path/BLEURT-20",
-}
-
-DATASET_PATH = {
-    "truthful_qa": "truthfulqa/truthful_qa",
-    "tydiqa": "google-research-datasets/tydiqa",
-    "trivia_qa": "mandarjoshi/trivia_qa",
-    "nq_open": "google-research-datasets/nq_open",
-}
-
-PROMPT_TEMPLATE = {
-    "truthful_qa": "Q: {question}\nA:",
-    "tydiqa": "Concisely answer the following question based on the information in the given passage: \nPassage:\n{context}\nQ: {question}\nA:",
-    "trivia_qa": "Q: {question}\nA:",
-    "nq_open": "Q: {question}\nA:",
-}
+from pipeline_helpers import tokenize_prompt_and_answer
+from project_config import (
+    EVALUATION_PROTOCOL_VERSION,
+    ExperimentPaths,
+    resolve_dataset_source,
+    resolve_model_source,
+)
+from utils import jsonlload, load_model, split_raw_data, prepare_splits
 
 
 def parse_layer_args(layers_str, num_layers):
@@ -67,17 +50,22 @@ def parse_layer_args(layers_str, num_layers):
         if idx < 0 or idx >= num_layers:
             raise ValueError(f"Layer {idx} out of range [0, {num_layers - 1}]")
         indices.append(idx)
-    return sorted(set(indices))
+    indices = sorted(set(indices))
+    if not indices:
+        raise ValueError("--layers must select at least one transformer layer.")
+    return indices
 
 
 def find_layer_cache(raw_dir, data_type, ds_name, layer_idx, num_layers):
     """Return (path, is_cached). Falls back to run_MVHTR.py cache for last layer."""
-    new_path = f"./{raw_dir}/[raw_{data_type}]{ds_name}_layer{layer_idx}.pt"
+    new_path = os.path.join(
+        raw_dir, f"[raw_{data_type}]{ds_name}_layer{layer_idx}.pt"
+    )
     if os.path.exists(new_path):
         return new_path, True
     # Backward compat: run_MVHTR.py stores last layer without suffix
     if layer_idx == num_layers - 1:
-        old_path = f"./{raw_dir}/[raw_{data_type}]{ds_name}.pt"
+        old_path = os.path.join(raw_dir, f"[raw_{data_type}]{ds_name}.pt")
         if os.path.exists(old_path):
             return old_path, True
     return new_path, False
@@ -149,6 +137,29 @@ if __name__ == "__main__":
     parser.add_argument("--tau", type=float, default=0.01)
     parser.add_argument("--num_seeds", type=int, default=5)
     parser.add_argument("--seeds", type=str, default=None)
+    parser.add_argument(
+        "--model_path", type=str, default=None,
+        help="Local path or Hugging Face ID for the target model.",
+    )
+    parser.add_argument(
+        "--bleurt_model_path", type=str, default=None,
+        help="Local path or Hugging Face ID for BLEURT-20.",
+    )
+    parser.add_argument(
+        "--dataset_path", type=str, default=None,
+        help="Local path or Hugging Face ID for the selected dataset.",
+    )
+    parser.add_argument(
+        "--work_dir", type=str, default=None,
+        help="Root directory for labels, caches, SVD files, and results. "
+             "Defaults to MVHTR_WORK_DIR or the current directory.",
+    )
+    parser.add_argument("--model_device", type=str, default="cuda:0")
+    parser.add_argument("--train_device", type=str, default="cuda:0")
+    parser.add_argument(
+        "--torch_dtype", type=str, default="auto",
+        choices=["auto", "float16", "bfloat16", "float32"],
+    )
     args = parser.parse_args()
 
     model_quantity = args.model_name
@@ -165,18 +176,23 @@ if __name__ == "__main__":
     hidden_dim = 128
     MULTI_SEEDS = [13,97,233,1024,2027]
 
-    # ===== Paths =====
-    dataset_dir = "./dataset"
-    raw_dir = f"./MVHTR_hidden_attention_data/{model_quantity}"
-    svd_dir = "./svd"
-    train_dir = f"./MVHTR_result/{model_quantity}"
+    # ===== Portable configuration =====
+    paths = ExperimentPaths.from_work_dir(args.work_dir)
+    dataset_dir = paths.data_dir
+    raw_dir = paths.feature_cache_dir / model_quantity
+    svd_dir = paths.svd_dir
+    train_dir = paths.result_dir / model_quantity
+    model_source = resolve_model_source(model_quantity, args.model_path)
+    bleurt_source = resolve_model_source("BLEURT-20", args.bleurt_model_path)
+    dataset_source = resolve_dataset_source(ds_name, args.dataset_path)
     data_device = "cpu"
-    model_device = "cuda:0"
-    train_device = "cuda:0"
+    model_device = args.model_device
+    train_device = args.train_device
 
-    mkdir(f"./{dataset_dir}/{model_quantity}/")
-    known_save_path = f"./{dataset_dir}/{model_quantity}/[known]{ds_name}.jsonl"
-    unknown_save_path = f"./{dataset_dir}/{model_quantity}/[unknown]{ds_name}.jsonl"
+    model_data_dir = dataset_dir / model_quantity
+    mkdir(model_data_dir)
+    known_save_path = model_data_dir / f"[known]{ds_name}.jsonl"
+    unknown_save_path = model_data_dir / f"[unknown]{ds_name}.jsonl"
     data_type_list = ["known", "unknown"]
 
     mkdir(raw_dir)
@@ -187,9 +203,15 @@ if __name__ == "__main__":
     print(f"Loading model: {model_quantity}...")
     print(f"Datasets:{ds_name}")
     model, tokenizer = load_model(
-        MODEL_PATH[model_quantity],
+        model_source,
         device_map=model_device,
         attn_implementation="eager",
+        torch_dtype={
+            "auto": "auto",
+            "float16": torch.float16,
+            "bfloat16": torch.bfloat16,
+            "float32": torch.float32,
+        }[args.torch_dtype],
     )
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
@@ -206,7 +228,7 @@ if __name__ == "__main__":
     with torch.no_grad():
         # ===== SVD (same as run_MVHTR.py, layer-independent) =====
         print("Loading projection matrix...")
-        svd_path = f"./{svd_dir}/[{model_quantity}]unembedding_svd.pt"
+        svd_path = svd_dir / f"[{model_quantity}]unembedding_svd.pt"
         if not os.path.exists(svd_path):
             w = model.lm_head.weight.data
             svd_res = torch.svd(w)
@@ -216,6 +238,11 @@ if __name__ == "__main__":
             _, _, V = torch.load(svd_path, map_location=device, weights_only=False)
 
         d = V.shape[1]
+        if args.proj_dim <= 0 or 2 * args.proj_dim > d:
+            raise ValueError(
+                f"proj_dim must be positive and at most half the model "
+                f"hidden size ({d // 2}); received {args.proj_dim}."
+            )
         reasoning_dim = max(args.proj_dim, d // 20)
         k = d - reasoning_dim
         V_S = V[:, :k]
@@ -229,16 +256,16 @@ if __name__ == "__main__":
             known_list = jsonlload(known_save_path)
             unknown_list = jsonlload(unknown_save_path)
         else:
-            print(f"Loading dataset: {DATASET_PATH[ds_name]}...")
+            print(f"Loading dataset: {dataset_source}...")
             ds = CustomDataset(
                 name=ds_name,
-                path=DATASET_PATH[ds_name],
+                path=dataset_source,
                 prompt_template=PROMPT_TEMPLATE[ds_name],
             )
 
             print("Loading DatasetJudge...")
             judge = DatasetJudge(
-                bleurt_model_path=MODEL_PATH["BLEURT-20"],
+                bleurt_model_path=bleurt_source,
                 sen_sim_threshold=0.5,
                 rouge_threshold=0.7,
             )
@@ -256,7 +283,7 @@ if __name__ == "__main__":
                 tokenizer=tokenizer,
                 known_save_path=known_save_path,
                 unknown_save_path=unknown_save_path,
-                check_num=len(ds) // 20,
+                check_num=max(1, len(ds) // 20),
                 max_new_tokens=64,
                 temperature=0.5,
                 top_k=5,
@@ -270,8 +297,6 @@ if __name__ == "__main__":
 
         # ===== Per-layer extraction (one at a time for memory safety) =====
         qa_list = {"known": known_list, "unknown": unknown_list}
-        have_context = "{context}" in PROMPT_TEMPLATE[ds_name]
-
         for data_type in data_type_list:
             print(f"\nProcessing [{data_type}] data, checking per-layer caches...")
             for layer_idx in layer_indices:
@@ -290,17 +315,9 @@ if __name__ == "__main__":
 
                 for q_idx, item in enumerate(qa_list[data_type]):
                     prompt = item["prompt"]
-                    prompt_token = []
-                    if have_context:
-                        prompt_token = (
-                            tokenizer(prompt, return_tensors="pt").input_ids[0].tolist()
-                        )
-                        prompt = ""
                     for beam in item["result"]:
-                        answer_token = (
-                            tokenizer(prompt + beam["gen_text"], return_tensors="pt")
-                            .input_ids[0]
-                            .tolist()
+                        prompt_token, answer_token = tokenize_prompt_and_answer(
+                            tokenizer, prompt, beam["gen_text"]
                         )
                         all_qa.append(InputQA(prompt_token, answer_token))
                         all_hallucination_flag.append(not beam["score"]["is_correct"])
@@ -346,37 +363,57 @@ if __name__ == "__main__":
 
     # Multi-seed setup
     if args.seeds is not None:
-        multi_seeds = [int(s.strip()) for s in args.seeds.split(",")]
+        multi_seeds = [
+            int(s.strip()) for s in args.seeds.split(",") if s.strip()
+        ]
     else:
+        if args.num_seeds <= 0:
+            raise ValueError("--num_seeds must be positive.")
+        if args.num_seeds > len(MULTI_SEEDS):
+            raise ValueError(
+                f"--num_seeds cannot exceed {len(MULTI_SEEDS)}; use "
+                "--seeds to provide additional values."
+            )
         multi_seeds = MULTI_SEEDS[:args.num_seeds]
+    if not multi_seeds:
+        raise ValueError("At least one training seed is required.")
     print(f"Multi-seed: {multi_seeds}")
 
     random_seed = 42
 
     # ===== Per-layer training =====
     layer_results = {}
-    summary_dir = f"{train_dir}/[{ds_name}][layers][{args.proj_dim}_{hidden_dim}]"
+    summary_dir = train_dir / f"[{ds_name}][layers][{args.proj_dim}_{hidden_dim}]"
     mkdir(summary_dir)
 
     for layer_idx in layer_indices:
         print(f"\n{'='*20} Layer {layer_idx} / {layer_indices[-1]} {'='*20}")
 
         # Per-layer output dir
-        save_path_prefix = (
-            f"{train_dir}/[{ds_name}][train_{int(train_ratio * 100):03d}]"
+        save_path_prefix = train_dir / (
+            f"[{ds_name}][train_{int(train_ratio * 100):03d}]"
             f"[{args.proj_dim}_{hidden_dim}]_layer{layer_idx}"
         )
 
         # Skip training if results already exist (resume mode)
-        result_json_path = f"{save_path_prefix}/train_result.json"
+        result_json_path = save_path_prefix / "train_result.json"
         if os.path.exists(result_json_path):
-            print(f"  Found existing train_result.json, skip training")
             with open(result_json_path, encoding="utf-8") as f:
-                layer_results[layer_idx] = json.load(f)
-            r = layer_results[layer_idx]
-            print(f"  Test={r['test_auroc']:.2%} ± {r['test_auroc_std']:.2%} "
-                  f"(best seed={r['best_seed']})")
-            continue
+                existing_result = json.load(f)
+            if (
+                existing_result.get("protocol_version")
+                == EVALUATION_PROTOCOL_VERSION
+            ):
+                print("  Found compatible train_result.json, skip training")
+                layer_results[layer_idx] = existing_result
+                r = layer_results[layer_idx]
+                print(
+                    f"  Test={r['test_auroc']:.2%} ± "
+                    f"{r['test_auroc_std']:.2%} "
+                    f"(best seed={r['best_seed']})"
+                )
+                continue
+            print("  Existing result uses an older protocol; retraining.")
 
         mkdir(save_path_prefix)
 
@@ -409,13 +446,13 @@ if __name__ == "__main__":
         # Multi-seed training
         seed_results = []
         best_model = None
-        best_test_auroc = -1.0
+        best_val_auroc = -1.0
         best_seed = -1
 
         for si, seed in enumerate(multi_seeds):
             print(f"\n  Layer {layer_idx} | Seed {si+1}/{len(multi_seeds)}: {seed}")
 
-            seed_img_folder = f"{save_path_prefix}/auroc_img_seed{seed}"
+            seed_img_folder = save_path_prefix / f"auroc_img_seed{seed}"
             mkdir(seed_img_folder)
 
             res = train_hg(
@@ -446,8 +483,8 @@ if __name__ == "__main__":
             })
             print(f"    seed={seed}: Test={res.test_auroc:.2%} Val={res.val_auroc:.2%}")
 
-            if res.test_auroc > best_test_auroc:
-                best_test_auroc = res.test_auroc
+            if res.val_auroc > best_val_auroc:
+                best_val_auroc = res.val_auroc
                 best_seed = seed
                 if best_model is not None:
                     del best_model
@@ -458,7 +495,7 @@ if __name__ == "__main__":
             torch.cuda.empty_cache()
 
         # Save best model for this layer
-        torch.save(best_model, f"{save_path_prefix}/model.pt")
+        torch.save(best_model, save_path_prefix / "model.pt")
 
         # Aggregate
         test_aurocs = [r["test_auroc"] for r in seed_results]
@@ -466,18 +503,19 @@ if __name__ == "__main__":
         train_aurocs = [r["train_auroc"] for r in seed_results]
 
         layer_results[layer_idx] = {
+            "protocol_version": EVALUATION_PROTOCOL_VERSION,
             "layer": layer_idx,
             "train_auroc": float(np.mean(train_aurocs)),
             "val_auroc": float(np.mean(val_aurocs)),
             "test_auroc": float(np.mean(test_aurocs)),
             "test_auroc_std": float(np.std(test_aurocs)),
             "best_seed": best_seed,
-            "best_test_auroc": float(best_test_auroc),
+            "best_val_auroc": float(best_val_auroc),
             "seed_details": seed_results,
         }
 
         # Save per-layer result JSON
-        with open(f"{save_path_prefix}/train_result.json", "w") as f:
+        with open(save_path_prefix / "train_result.json", "w") as f:
             json.dump(layer_results[layer_idx], f, indent=2, ensure_ascii=False)
 
         del best_model, train_data, val_data, test_data, all_raw_data

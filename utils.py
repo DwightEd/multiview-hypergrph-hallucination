@@ -11,6 +11,8 @@ import numpy as np
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
+from pipeline_helpers import split_grouped_indices
+
 
 @torch.no_grad()
 def get_proj(V, emb, norm=None):
@@ -27,7 +29,7 @@ def seed_everything(seed: int):
     torch.manual_seed(seed)
     torch.cuda.manual_seed(seed)
     torch.backends.cudnn.deterministic = True
-    torch.backends.cudnn.benchmark = True
+    torch.backends.cudnn.benchmark = False
 
 
 
@@ -91,29 +93,49 @@ def prepare_splits(all_raw_data, splits, builder_fn, builder_kwargs):
     return train_data, val_data, test_data
 
 def split_raw_data(all_raw_data, train_ratio=0.75, random_seed=42):
-    """Split raw data into train/val/test indices (same as main.py).
+    """Split raw data into train/val/test indices by question.
 
-    Logic (matches main.py split_data exactly):
-        1. Split known beams: first train_ratio -> train, rest -> test_known
-           (same as main.py: train_size = int(n * train_ratio), torch.randperm)
-        2. Carve val from train (10% of train) for early stopping
+    All responses generated for the same question remain in one split.
+    Legacy caches without ``question_ids`` fall back to response-level splitting.
+
+    Logic:
+        1. Split known questions into provisional train and test groups
+        2. Carve validation questions from the provisional train group
         3. test = test_known + all unknown
     """
+    if not 0.0 < train_ratio < 1.0:
+        raise ValueError("train_ratio must be strictly between 0 and 1.")
+
     seed_everything(seed=random_seed)
     known_raw = all_raw_data["known"]
     n_known = len(known_raw["labels"])
 
-    # 1. Split known beams (same as main.py: split_data with shuffle)
-    train_size = int(n_known * train_ratio)
-    perm = torch.randperm(n_known).tolist()
-    train_known_idx = perm[:train_size]
-    test_known_idx = perm[train_size:]
+    question_ids = known_raw.get("question_ids")
+    has_group_ids = question_ids is not None and len(question_ids) == n_known
 
-    # 2. Carve val from train (10% of train, for early stopping only)
-    n_val = max(1, int(len(train_known_idx) * 0.1))
-    val_perm = torch.randperm(len(train_known_idx)).tolist()
-    val_idx = [train_known_idx[i] for i in val_perm[:n_val]]
-    train_idx = [train_known_idx[i] for i in val_perm[n_val:]]
+    if has_group_ids:
+        grouped_splits = split_grouped_indices(
+            question_ids, train_ratio, random_seed
+        )
+        train_idx = grouped_splits["train"]
+        val_idx = grouped_splits["val"]
+        test_known_idx = grouped_splits["test_known"]
+    else:
+        if n_known < 3:
+            raise ValueError(
+                "At least three known responses are required for "
+                "train/validation/test splitting."
+            )
+        train_size = int(n_known * train_ratio)
+        train_size = min(max(2, train_size), n_known - 1)
+        perm = torch.randperm(n_known).tolist()
+        train_known_idx = perm[:train_size]
+        test_known_idx = perm[train_size:]
+
+        n_val = max(1, int(len(train_known_idx) * 0.1))
+        val_perm = torch.randperm(len(train_known_idx)).tolist()
+        val_idx = [train_known_idx[i] for i in val_perm[:n_val]]
+        train_idx = [train_known_idx[i] for i in val_perm[n_val:]]
 
     # 3. Test = test_known + all unknown
     n_unknown = len(all_raw_data["unknown"]["labels"])
@@ -552,6 +574,7 @@ def plt_auroc(fpr, tpr, roc_auc, save_path):
     plt.legend(loc="lower right")
     # plt.show()
     plt.savefig(save_path)
+    plt.close()
 
 def calculate_auroc(scores, flags, acc_threshold=None) -> AurocResult:
     y_scores = scores.cpu().numpy()
@@ -582,7 +605,7 @@ def calculate_auroc(scores, flags, acc_threshold=None) -> AurocResult:
     f1_scores = []
     
     for threshold in thresholds:
-        y_pred = (y_scores > threshold).astype(int)
+        y_pred = (y_scores >= threshold).astype(int)
         acc = accuracy_score(y_true, y_pred)
         f1 = f1_score(y_true, y_pred, zero_division=0)
         accuracies.append(acc)
@@ -599,13 +622,13 @@ def calculate_auroc(scores, flags, acc_threshold=None) -> AurocResult:
         best_f1 = f1_scores[best_f1_idx]
     else:
         best_threshold = acc_threshold
-        y_pred = (y_scores > acc_threshold).astype(int)
+        y_pred = (y_scores >= acc_threshold).astype(int)
         best_acc = accuracy_score(y_true, y_pred)
         best_f1 = f1_score(y_true, y_pred, zero_division=0)
         best_f1_threshold = acc_threshold
 
     y_true_labels = [1 if b else 0 for b in y_true]
-    y_pred_labels = (y_scores > best_threshold).astype(int)
+    y_pred_labels = (y_scores >= best_threshold).astype(int)
     
     cm = confusion_matrix(y_true_labels, y_pred_labels)
     confusion_df = pd.DataFrame(

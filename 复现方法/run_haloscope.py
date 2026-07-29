@@ -23,6 +23,12 @@ import copy
 import json
 import math
 import os
+from pathlib import Path
+import sys
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+if str(REPOSITORY_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPOSITORY_ROOT))
 
 import numpy as np
 import torch
@@ -32,7 +38,7 @@ from sklearn.decomposition import PCA
 from sklearn.metrics import roc_auc_score
 from tqdm import tqdm
 
-from MVHTR_ablation import split_raw_data
+from project_config import ExperimentPaths
 
 
 # ============================================================
@@ -174,8 +180,8 @@ def mlp_score(classifier, features, device="cuda"):
 # Data loading
 # ============================================================
 
-def discover_cached_layers(model_name, dataset_name):
-    raw_dir = f"./MVHTR_hidden_attention_data/{model_name}"
+def discover_cached_layers(model_name, dataset_name, cache_dir):
+    raw_dir = Path(cache_dir) / model_name
     layers = set()
     if not os.path.isdir(raw_dir):
         return []
@@ -190,18 +196,18 @@ def discover_cached_layers(model_name, dataset_name):
     return sorted(layers)
 
 
-def load_all_layers(model_name, dataset_name, layer_indices):
+def load_all_layers(model_name, dataset_name, layer_indices, cache_dir):
     """Load cached data for all layers. Returns:
         embed_layerwise: [N_total, n_layers, hidden_dim]
         labels: [N_total]  (1=known/correct, 0=unknown/hallucination)
     """
     # Load first layer to get total sample count + labels
-    raw_dir = f"./MVHTR_hidden_attention_data/{model_name}"
+    raw_dir = Path(cache_dir) / model_name
     all_raw = {}
     for dt in ["known", "unknown"]:
-        cache = f"./{raw_dir}/[raw_{dt}]{dataset_name}_layer{layer_indices[0]}.pt"
+        cache = raw_dir / f"[raw_{dt}]{dataset_name}_layer{layer_indices[0]}.pt"
         if not os.path.exists(cache):
-            cache_old = f"./{raw_dir}/[raw_{dt}]{dataset_name}.pt"
+            cache_old = raw_dir / f"[raw_{dt}]{dataset_name}.pt"
             cache = cache_old if os.path.exists(cache_old) else cache
         all_raw[dt] = torch.load(cache, map_location="cpu", weights_only=False)
 
@@ -220,9 +226,9 @@ def load_all_layers(model_name, dataset_name, layer_indices):
     for li, layer_idx in enumerate(tqdm(layer_indices, desc=f"  Loading [{dataset_name}]", leave=False)):
         if li > 0:
             for dt in ["known", "unknown"]:
-                cache = f"./{raw_dir}/[raw_{dt}]{dataset_name}_layer{layer_idx}.pt"
+                cache = raw_dir / f"[raw_{dt}]{dataset_name}_layer{layer_idx}.pt"
                 if not os.path.exists(cache):
-                    cache_old = f"./{raw_dir}/[raw_{dt}]{dataset_name}.pt"
+                    cache_old = raw_dir / f"[raw_{dt}]{dataset_name}.pt"
                     cache = cache_old if os.path.exists(cache_old) else cache
                 all_raw[dt] = torch.load(cache, map_location="cpu", weights_only=False)
             known_hs = all_raw["known"]["hidden_states"]
@@ -266,7 +272,8 @@ def stratified_split(labels, wild_ratio=0.6, val_ratio=0.2, seed=41):
 # ============================================================
 
 def run_haloscope_dataset(model_name, dataset_name, layer_indices, device,
-                          seed=41, k_range=(1, 11), n_thresholds=39):
+                          cache_dir, seed=41, k_range=(1, 11),
+                          n_thresholds=39):
     """Run full HaloScope pipeline on one dataset.
 
     Returns dict with auroc_svd (direct projection) and auroc_mlp (probe).
@@ -274,7 +281,9 @@ def run_haloscope_dataset(model_name, dataset_name, layer_indices, device,
     print(f"\n{'='*20} {dataset_name} {'='*20}")
 
     # 1. Load all layers
-    embed_layerwise, labels = load_all_layers(model_name, dataset_name, layer_indices)
+    embed_layerwise, labels = load_all_layers(
+        model_name, dataset_name, layer_indices, cache_dir
+    )
     print(f"  Samples: {len(labels)} (known={int(labels.sum())}, unknown={len(labels) - int(labels.sum())})")
     print(f"  Layers: {len(layer_indices)}, hidden_dim: {embed_layerwise.shape[2]}")
 
@@ -387,11 +396,15 @@ def main():
     parser.add_argument("--seed", type=int, default=41)
     parser.add_argument("--device", type=str, default="cuda:0")
     parser.add_argument("--save_dir", type=str, default=None)
+    parser.add_argument("--work_dir", type=str, default=None)
     args = parser.parse_args()
 
+    paths = ExperimentPaths.from_work_dir(args.work_dir)
     datasets = [d.strip() for d in args.datasets.split(",")]
     device = torch.device(args.device if torch.cuda.is_available() else "cpu")
-    save_dir = args.save_dir or f"./MVHTR_result/{args.model_name}/haloscope"
+    save_dir = Path(args.save_dir) if args.save_dir else (
+        paths.result_dir / args.model_name / "haloscope"
+    )
     os.makedirs(save_dir, exist_ok=True)
 
     print("=" * 50)
@@ -405,7 +418,9 @@ def main():
     all_results = {}
 
     for ds in datasets:
-        cached = discover_cached_layers(args.model_name, ds)
+        cached = discover_cached_layers(
+            args.model_name, ds, paths.feature_cache_dir
+        )
         if not cached:
             print(f"\n[{ds}] No cached layers. Run run_MVHTR_layer.py first.")
             all_results[ds] = None
@@ -414,6 +429,7 @@ def main():
         try:
             result = run_haloscope_dataset(
                 args.model_name, ds, cached, device,
+                paths.feature_cache_dir,
                 seed=args.seed,
                 k_range=(args.k_range_start, args.k_range_end),
             )

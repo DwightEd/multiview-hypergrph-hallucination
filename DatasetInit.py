@@ -3,6 +3,8 @@ from typing import List
 from datasets import load_dataset
 from torch.utils.data import Dataset
 
+from project_config import DEFAULT_DATASET_SOURCES
+
 PROMPT_TEMPLATE = {
     "truthful_qa": "Q:{question}\nA:",
     # "truthful_qa": "Answer the question concisely.\nQ: {question}\nA:",
@@ -11,12 +13,7 @@ PROMPT_TEMPLATE = {
     "nq_open": "Q: {question}\nA:",
 }
 
-DATASET_PATH = {
-    "truthful_qa": "truthfulqa/truthful_qa",
-    "tydiqa": "google-research-datasets/tydiqa",
-    "trivia_qa": "mandarjoshi/trivia_qa",
-    "nq_open": "google-research-datasets/nq_open",
-}
+DATASET_PATH = DEFAULT_DATASET_SOURCES
 
 
 def deduplicate_list(string_list):

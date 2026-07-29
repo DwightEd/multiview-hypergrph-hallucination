@@ -13,9 +13,6 @@ from tqdm import tqdm
 from dual_hypergraph_gnn import DualSubspaceHGNN
 from utils import calculate_auroc, plt_auroc, seed_everything
 
-import numpy as np
-
-
 @dataclass
 class HGTrainResult:
     model: DualSubspaceHGNN
@@ -94,7 +91,9 @@ def train_hg(
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
     total_steps = epochs * (len(train_data) // batch_size + 1)
     warmup_steps = int(0.1 * total_steps)
-    scheduler = CosineAnnealingLR(optimizer, T_max=total_steps - warmup_steps)
+    scheduler = CosineAnnealingLR(
+        optimizer, T_max=max(1, total_steps - warmup_steps)
+    )
 
     train_loader = DataLoader(train_data, batch_size=batch_size, shuffle=True)
     val_loader = DataLoader(val_data, batch_size=batch_size, shuffle=False)
@@ -103,7 +102,7 @@ def train_hg(
     total_step = 0
 
     # Early stopping state
-    best_val_auroc = 0.0
+    best_val_auroc = float("-inf")
     best_model_state = None
     best_epoch = 0
     patience_counter = 0
@@ -127,7 +126,7 @@ def train_hg(
             optimizer.step()
 
             # LR schedule: warmup then cosine decay
-            if total_step < warmup_steps:
+            if warmup_steps > 0 and total_step < warmup_steps:
                 for pg in optimizer.param_groups:
                     pg['lr'] = lr * (total_step + 1) / warmup_steps
             else:
